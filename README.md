@@ -1,48 +1,160 @@
-# 🎬 Advanced Telegram Video Encoder, Compressor & Media Processing Bot
+<div align="center">
 
-A production-ready, asynchronous Telegram Video Encoder, Compressor, and Media Processing Bot built with **Python 3.11+**, **Pyrofork**, **FFmpeg / FFprobe**, and **MongoDB (Motor)**.
+<!-- Header Banner (SVG with built-in CSS gradient & animation) -->
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0F172A,50:312E81,100:7C3AED&height=210&section=header&text=Video%20Encoder%20Bot&fontSize=50&fontColor=ffffff&fontAlignY=38&desc=Encode.%20Compress.%20Merge.%20High-Scale%20Telegram%20Media%20Processing.&descAlignY=62&descSize=16&animation=fadeIn" width="100%" alt="Video Encoder Bot Banner" />
+
+<br/>
+
+<!-- Tech Stack Badges -->
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Pyrofork](https://img.shields.io/badge/Pyrofork-MTProto-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://telegram.org/)
+[![FFmpeg](https://img.shields.io/badge/FFmpeg-H.264%20%7C%20H.265%20%7C%20AV1-007808?style=for-the-badge&logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
+[![MongoDB](https://img.shields.io/badge/MongoDB-Motor-47A248?style=for-the-badge&logo=mongodb&logoColor=white)](https://www.mongodb.com/)
+[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
+[![Heroku](https://img.shields.io/badge/Deploy-Heroku-430098?style=for-the-badge&logo=heroku&logoColor=white)](https://www.heroku.com/)
+
+<!-- Dynamic GitHub Repo Stats Badges -->
+[![GitHub Stars](https://img.shields.io/github/stars/LordWader1/encoder-bot?style=for-the-badge&logo=github&color=F59E0B)](https://github.com/LordWader1/encoder-bot/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/LordWader1/encoder-bot?style=for-the-badge&logo=github&color=3B82F6)](https://github.com/LordWader1/encoder-bot/network/members)
+[![GitHub Issues](https://img.shields.io/github/issues/LordWader1/encoder-bot?style=for-the-badge&logo=github&color=EF4444)](https://github.com/LordWader1/encoder-bot/issues)
+[![GitHub License](https://img.shields.io/github/license/LordWader1/encoder-bot?style=for-the-badge&color=10B981)](https://github.com/LordWader1/encoder-bot/blob/main/LICENSE)
+
+<p>
+  <strong>A production-ready, asynchronous Telegram Video Encoder, Compressor, and Media Processing Bot.</strong><br/>
+  Built with <strong>Python 3.11+</strong>, <strong>Pyrofork</strong>, <strong>FFmpeg / FFprobe</strong>, and <strong>MongoDB (Motor)</strong>.
+</p>
+
+<a href="https://heroku.com/deploy?template=https://github.com/LordWader1/encoder-bot">
+  <img src="https://www.herokucdn.com/deploy/button.svg" alt="Deploy to Heroku" height="40" />
+</a>
+
+<br/><br/>
+
+<p>
+  <a href="#-key-features">Features</a> •
+  <a href="#-media-pipeline">Pipeline</a> •
+  <a href="#-complete-command-list">Commands</a> •
+  <a href="#-installation--setup">Setup</a> •
+  <a href="#%EF%B8%8F-heroku--docker-deployment">Deploy</a> •
+  <a href="#-usage-guides">Guides</a> •
+  <a href="#%EF%B8%8F-environment-variables-reference">Config</a>
+</p>
+
+</div>
 
 ---
 
-## ✨ Features
+## ⚡ Media Pipeline
 
-- **Video Encoding Engine**: H.264 (`libx264`), H.265 (`libx265`), and AV1 (`libsvtav1` with automatic `libaom-av1` / `librav1e` fallback), MP4 / MKV / AVI output, CRF (presets + custom), CBR/VBR bitrates, UltraFast–VerySlow presets, 8-bit & true 10-bit encoding, resolution scaling without upscaling, FastStart MP4, HW acceleration detection (`nvenc`, `qsv`, `vaapi`, including AV1) with automatic software fallback, and estimated output size.
-- **Audio Encoding & `/af` Track Rearrangement**: AAC, AC3, OPUS, MP3, FLAC, stream copy, audio removal, custom bitrate/sample rate/channels (Mono, Stereo, 5.1), volume & positive/negative sync adjustments, and interactive stream reordering + default track selection.
-- **Subtitles & Force Subtitle**: SRT, ASS, SSA, VTT support; soft-copy (auto-skipping incompatible bitmap streams in MP4), burn-in hardcoding, stream extraction, external subtitle uploads, and persistent per-user/global Force Subtitle preferences.
-- **Watermarks & Metadata**: Static or moving text and image watermarks with opacity, font size, position, margins, and display time windows; full metadata editing and metadata stripping.
-- **Direct Downloads (`/ddl`), Batch (`/batch`) & Video Merge (`/merge`)**: SSRF-protected HTTP/HTTPS downloading with redirect validation, progress bars, quota-enforced batch queues, and interactive video concatenation (`Fast Stream Copy` with automatic normalized `Re-Encode` fallback).
-- **High-Scale Architecture**: Motor MongoDB connection pooling (`pool=5..100`), short-TTL settings/admin/group caching, throttled `last_active` writes, streaming cursor broadcasts (`batch_size=500`), bounded sliding-window rate limiting, max queue depth protection, and periodic eviction of expired sessions/temp files.
-- **Free, Premium & Admin Membership**: Atomic daily quota tracking across private chats, groups, `/ddl`, and `/batch`; dynamic runtime limit & per-function access control for normal users via `/admin` / `/limits` without redeploying.
-- **Access & Role Controls**: Live admin toggles to close/open **Bot PM Tasks** (restricting normal users to authorized groups only), **Inline Mode**, and **Group Mode**, plus owner-editable per-admin permissions.
-- **Group Authorization & Administration**: Owner/admin-controlled `/authorize` and `/unauthorize`, per-group `/groupsettings`, delivery modes (group, private, ask), and callback owner protection.
-- **Force Subscription**: Mandatory multi-channel subscription checks via `getChatMember` (global and per-group).
-- **Telegram Inline Mode**: `@YourBotUsername` quick reference cards and workflow prompts.
-- **Heroku & Docker Ready**: Includes `Procfile`, `app.json`, `Dockerfile`, `runtime.txt`, and `requirements.txt`.
+```mermaid
+flowchart LR
+    A["📥 Input Source<br/>Telegram Media · /ddl · /batch · /merge"] --> B["🛡️ Guards & Quotas<br/>Force-Sub · SSRF Check · Rate Limit"]
+    B --> C["🔎 FFprobe Analysis<br/>Streams · Codecs · Duration"]
+    C --> D["🎛️ Interactive Menu<br/>Video · /af Audio · Subtitles · Watermark"]
+    D --> E["⚙️ Async FFmpeg Worker<br/>HW Accel / SW Fallback · Live Progress"]
+    E --> F["📤 Smart Delivery<br/>Group · Private · Ask Mode"]
+```
 
 ---
 
-## 🖼️ Feature Screenshots (Placeholders)
+## ✨ Key Features
 
-- `[Screenshot: Interactive Encoding Menu & FFprobe Media Summary]`
-- `[Screenshot: Audio Track Rearrangement (/af) Inline Keyboard]`
-- `[Screenshot: Admin Dashboard (/admin) & Live System Metrics]`
-- `[Screenshot: Authorized Group Encoding & Delivery Modes]`
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎬 Video Encoding Engine</h3>
+      H.264 (<code>libx264</code>), H.265 (<code>libx265</code>), and AV1 (<code>libsvtav1</code> with auto <code>libaom-av1</code> / <code>librav1e</code> fallback). Supports MP4/MKV/AVI, CRF (presets + custom), CBR/VBR bitrates, UltraFast–VerySlow presets, 8-bit & true 10-bit, no-upscale resolution scaling, FastStart MP4, HW acceleration (<code>nvenc</code>, <code>qsv</code>, <code>vaapi</code>, incl. AV1) with software fallback, and output size estimation.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔊 Audio & <code>/af</code> Track Manager</h3>
+      AAC, AC3, OPUS, MP3, FLAC, stream copy, or audio removal. Configure custom bitrate, sample rate, channels (Mono, Stereo, 5.1), volume, and positive/negative sync adjustments, plus interactive stream reordering and default track selection.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>💬 Subtitles & Force Subtitle</h3>
+      Supports SRT, ASS, SSA, and VTT; soft-copy (auto-skipping incompatible bitmap streams in MP4), burn-in hardcoding, stream extraction, external subtitle uploads, and persistent per-user/global Force Subtitle preferences.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🏷️ Watermarks & Metadata</h3>
+      Static or moving text and image watermarks with opacity, font size, position, margins, and display time windows—alongside full metadata editing and stripping.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🌐 <code>/ddl</code>, <code>/batch</code> & <code>/merge</code></h3>
+      SSRF-protected HTTP/HTTPS downloads with redirect validation and live progress bars, quota-enforced batch queues, and interactive video concatenation (<code>Fast Stream Copy</code> with automatic normalized <code>Re-Encode</code> fallback).
+    </td>
+    <td width="50%" valign="top">
+      <h3>⚡ High-Scale Architecture</h3>
+      Motor MongoDB connection pooling (<code>pool=5..100</code>), short-TTL settings/admin/group caching, throttled <code>last_active</code> writes, streaming cursor broadcasts (<code>batch_size=500</code>), sliding-window rate limiting, max queue depth protection, and periodic temp/session cleanup.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>💎 Free, Premium & Dynamic Limits</h3>
+      Atomic daily quota tracking across PMs, groups, <code>/ddl</code>, and <code>/batch</code>. Edit tier limits and per-function access controls live via <kbd>/admin</kbd> or <kbd>/limits</kbd> without redeploying.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔐 Access, Roles & Group Control</h3>
+      Live toggles for <strong>Bot PM Tasks</strong>, <strong>Inline Mode</strong>, and <strong>Group Mode</strong>; owner-editable per-admin permissions; <kbd>/authorize</kbd> & <kbd>/groupsettings</kbd> delivery modes (group, private, ask); callback owner protection; and multi-channel Force Subscription.
+    </td>
+  </tr>
+</table>
+
+---
+
+## 🖼️ Feature Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <br/>
+      <em>[Screenshot: Interactive Encoding Menu &amp; FFprobe Media Summary]</em>
+      <br/><br/>
+      <sub><strong>Encoding Dashboard &amp; Media Inspection</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <br/>
+      <em>[Screenshot: Audio Track Rearrangement (/af) Inline Keyboard]</em>
+      <br/><br/>
+      <sub><strong>Interactive Audio Track Manager (<code>/af</code>)</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <br/>
+      <em>[Screenshot: Admin Dashboard (/admin) &amp; Live System Metrics]</em>
+      <br/><br/>
+      <sub><strong>Admin Control Panel &amp; Live Metrics</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <br/>
+      <em>[Screenshot: Authorized Group Encoding &amp; Delivery Modes]</em>
+      <br/><br/>
+      <sub><strong>Group Authorization &amp; Delivery Modes</strong></sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## 🛠️ Technology Stack
 
-- **Python 3.11** (`asyncio` non-blocking architecture)
-- **Pyrofork** + **TgCrypto-Pyrofork** (MTProto Telegram API)
-- **FFmpeg** & **FFprobe** (non-blocking subprocesses with `-progress pipe:1`)
-- **MongoDB** & **Motor** (persistent async storage & atomic quota updates)
-- **aiohttp**, **psutil**, **Pillow**, **python-dotenv**, **speedtest-cli**
+| Layer | Technologies |
+|---|---|
+| **Core Runtime** | Python 3.11+ (`asyncio` non-blocking architecture) |
+| **Telegram Client** | Pyrofork + TgCrypto-Pyrofork (MTProto API, up to ~2 GB transfers, Inline Mode) |
+| **Media Engine** | FFmpeg & FFprobe (non-blocking subprocesses with `-progress pipe:1`) |
+| **Database** | MongoDB & Motor (async connection pooling & atomic quota updates) |
+| **Utilities** | `aiohttp`, `psutil`, `Pillow`, `python-dotenv`, `speedtest-cli` |
+| **Deployment** | Heroku (`Procfile`, `app.json`, `runtime.txt`) & Docker (`Dockerfile`) |
 
 ---
 
 ## 📋 Complete Command List
 
-### User Commands
+### 👤 User Commands
 | Command | Description |
 |---|---|
 | `/start` | Welcome message and interactive home menu |
@@ -62,15 +174,15 @@ A production-ready, asynchronous Telegram Video Encoder, Compressor, and Media P
 | `/id` | Display your User ID, Chat ID, and Group ID |
 | `/groupinfo` | Display group authorization and bot permissions |
 
-### Group Commands
+### 👥 Group Commands
 | Command | Description |
 |---|---|
-| `/authorize` | Authorize the current group (Bot Admins only) |
-| `/unauthorize` | Revoke group authorization with confirmation (Bot Admins only) |
+| `/authorize` | Authorize the current group *(Bot Admins only)* |
+| `/unauthorize` | Revoke group authorization with confirmation *(Bot Admins only)* |
 | `/groupsettings` | Configure group delivery mode, codecs, formats, and limits |
-| `/groups` | List all authorized groups (Bot Admins only) |
+| `/groups` | List all authorized groups *(Bot Admins only)* |
 
-### Admin Commands
+### 👑 Admin Commands
 | Command | Description |
 |---|---|
 | `/admin` | Open the interactive Admin Dashboard |
@@ -91,19 +203,17 @@ A production-ready, asynchronous Telegram Video Encoder, Compressor, and Media P
 
 ### 1. Prerequisites
 - **Python 3.11+**
-- **FFmpeg & FFprobe**
-  - **Ubuntu/Debian:** `sudo apt update && sudo apt install -y ffmpeg`
+- **FFmpeg & FFprobe**:
+  - **Ubuntu / Debian:** `sudo apt update && sudo apt install -y ffmpeg`
   - **macOS:** `brew install ffmpeg`
   - **Windows:** Download from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and add `bin/` to your system `PATH`.
-- **MongoDB Database**: Create a free cluster on [MongoDB Atlas](https://www.mongodb.com/atlas) and copy your connection string (`MONGO_URI`).
-- **Telegram Credentials**:
-  - Get `API_ID` and `API_HASH` from [my.telegram.org](https://my.telegram.org).
-  - Create a bot and get `BOT_TOKEN` from [@BotFather](https://t.me/BotFather).
+- **MongoDB**: Create a free cluster on [MongoDB Atlas](https://www.mongodb.com/atlas) and copy your `MONGO_URI`.
+- **Telegram Credentials**: Get `API_ID` & `API_HASH` from [my.telegram.org](https://my.telegram.org), and `BOT_TOKEN` from [@BotFather](https://t.me/BotFather).
 
 ### 2. Local Installation
 ```bash
-git clone https://github.com/your-username/video-encoder-bot.git
-cd video-encoder-bot
+git clone [https://github.com/LordWader1/encoder-bot.git](https://github.com/LordWader1/encoder-bot.git)
+cd encoder-bot
 python -m venv venv
 # Windows: venv\Scripts\activate
 source venv/bin/activate
@@ -115,89 +225,108 @@ python bot.py
 
 ---
 
-## ☁️ Heroku Deployment Guide (Beginner-Friendly)
+## ☁️ Heroku & Docker Deployment
 
-### Important Notes on Heroku & File Sizes
-- **MTProto Limit**: Pyrofork uses Telegram's MTProto API, which supports bot file transfers up to ~2,000 MiB (~2 GB). The default `1800` MB Free/Premium limit stays safely under this ceiling.
-- **Heroku Dyno Storage & Memory**: Heroku Eco/Basic dynos have **512 MB RAM** and limited ephemeral `/tmp` disk space that resets on dyno restarts. All persistent state (users, groups, limits, jobs) is stored in **MongoDB**, and temporary files are cleaned up automatically after each job. For large >1 GB files, use a VPS or Docker host with sufficient disk and RAM, or Heroku Performance dynos.
+> [!IMPORTANT]
+> **MTProto File Limits & Heroku Dyno Specs:**
+> - **File Size Ceiling:** Pyrofork uses MTProto, supporting transfers up to ~2,000 MiB (~2 GB). The default `1800` MB limit stays safely under this cap.
+> - **Dyno RAM & Storage:** Heroku Eco/Basic dynos have **512 MB RAM** and ephemeral `/tmp` storage. All persistent state lives in **MongoDB**, and temp files auto-clean after each job. For files >1 GB, prefer a VPS, Docker host, or Heroku Performance dynos.
 
-### Option A: Deploy via Heroku CLI + Buildpacks
-1. Install the [Heroku CLI](https://devcenter.heroku.com/articles/heroku-cli) and log in:
+### Option A: One-Click Deploy to Heroku
+Click the button below to deploy directly using `app.json` (remember to enable the `worker` dyno in the **Resources** tab after deployment):
+
+<p align="left">
+  <a href="https://heroku.com/deploy?template=https://github.com/LordWader1/encoder-bot">
+    <img src="https://www.herokucdn.com/deploy/button.svg" alt="Deploy to Heroku" />
+  </a>
+</p>
+
+### Option B: Deploy via Heroku CLI + Buildpacks
+1. Log in and create your app via the [Heroku CLI](https://devcenter.heroku.com/articles/heroku-cli):
    ```bash
    heroku login
-   ```
-2. Create your app:
-   ```bash
    heroku create my-video-encoder-bot
    ```
-3. Add the **FFmpeg buildpack** BEFORE the **Python buildpack**:
+2. Add the **FFmpeg buildpack BEFORE Python**:
    ```bash
-   heroku buildpacks:add https://github.com/jonathanong/heroku-buildpack-ffmpeg-latest.git
+   heroku buildpacks:add [https://github.com/jonathanong/heroku-buildpack-ffmpeg-latest.git](https://github.com/jonathanong/heroku-buildpack-ffmpeg-latest.git)
    heroku buildpacks:add heroku/python
    ```
-4. Set required Config Vars:
+3. Set required Config Vars:
    ```bash
    heroku config:set API_ID=12345678 API_HASH=your_hash BOT_TOKEN=your_token MONGO_URI="your_mongo_uri" OWNER_ID=123456789 BOT_USERNAME=YourBotUsername
    ```
-5. Push and start the worker dyno (note: `Procfile` uses `worker`, not `web`!):
+4. Push and scale the `worker` dyno (`Procfile` uses `worker`, not `web`):
    ```bash
    git push heroku main
    heroku ps:scale worker=1
    heroku logs --tail
    ```
 
-### Option B: Docker Deployment (Heroku Container Registry or VPS)
+### Option C: Docker Deployment (VPS or Heroku Container Registry)
 ```bash
-docker build -t video-encoder-bot .
-docker run -d --env-file .env --name encoder-bot video-encoder-bot
+docker build -t encoder-bot .
+docker run -d --env-file .env --name encoder-bot encoder-bot
 ```
 
 ---
 
 ## 🤖 BotFather Configuration
 
-1. Open `@BotFather` -> `/mybots` -> select your bot.
-2. **Inline Mode**: Go to **Bot Settings → Inline Mode → Turn on** (required for `@YourBotUsername` inline queries).
-3. **Group Privacy**: Go to **Bot Settings → Group Privacy → Turn off** if you want the bot to observe replies/media seamlessly in groups, or keep it enabled since all commands start with `/`.
-4. **Allow Groups**: Ensure **Bot Settings → Allow Groups** is turned on.
+1. Open `@BotFather` → <kbd>/mybots</kbd> → select your bot.
+2. **Inline Mode:** **Bot Settings → Inline Mode → Turn on** *(required for `@YourBotUsername` inline queries)*.
+3. **Group Privacy:** **Bot Settings → Group Privacy → Turn off** for seamless media/reply handling in groups *(or keep enabled since all commands start with `/`)*.
+4. **Allow Groups:** Ensure **Bot Settings → Allow Groups** is enabled.
 
 ---
 
 ## 🔐 Usage Guides
 
-### Group Authorization
-1. Add the bot to your Telegram group or supergroup (grant admin rights if you want it to manage messages cleanly).
-2. A bot owner or authorized bot administrator runs `/authorize` inside the group.
-3. Group admins can run `/groupsettings` to configure delivery mode (`Group`, `Private`, or `Ask`), allowed codecs/formats, and per-group limits.
+<details>
+<summary><strong>👥 Group Authorization</strong></summary>
+
+1. Add the bot to your Telegram group or supergroup (grant admin rights for clean message management).
+2. A bot owner or authorized bot admin runs `/authorize` inside the group.
+3. Group admins run `/groupsettings` to configure delivery mode (`Group`, `Private`, or `Ask`), allowed codecs/formats, and per-group limits.
 4. To revoke access, a bot admin runs `/unauthorize` and confirms.
 
-### Force Subscription Setup
+</details>
+
+<details>
+<summary><strong>📢 Force Subscription Setup</strong></summary>
+
 1. Add your bot as an **Administrator** in your required public or private Telegram channel(s).
 2. Run `/forcesub` (or `/admin` → **Force Sub**).
 3. Tap **Add Channel** and send: `channel_id | invite_url | button_label`.
 4. Tap **Force Sub: Disabled** to toggle it **Enabled**.
-5. To enable group-specific force subscription, use `/groupsettings`.
+5. For group-specific force subscription, configure it inside `/groupsettings`.
 
-### Admin Panel, Premium & Free Limits
-- Run `/admin` to access the full dashboard.
-- **Free/Premium Limits**: Tap **Free/Prem Limits** (or run `/limits`) to edit file size, daily job count, concurrency, batch size, maximum video duration (`free_max_duration_sec`), and allowed codecs (`H.264`, `H.265`, `AV1`) / formats / resolutions live in MongoDB without redeploying.
-- **Normal User Function Limits**: Inside `/limits` → **🎛️ Free Functions**, admins can toggle individual features for normal (free) users: Direct URL (`/ddl`), Batch (`/batch`), Merge Files (`/merge`), Audio Rearrangement (`/af`), Subtitles, Watermark, Metadata, Advanced Settings, 10-bit Encoding, and Custom Resolution, as well as **Free Conc** (strict 1-task-at-a-time default, editable live) and **Free Merge** clip limits.
-- **Bot PM & Inline Access Controls**: Inside `/admin` → **Access & Maint** (or `/access`, `/pmmode [on|off]`, `/inlinemode [on|off]`), admins with `manage_access` permission can close Bot PM task execution (allowing regular users to run tasks only in authorized groups) or close Inline Mode live.
-- **Admin Roles & Permissions**: In `/admin` → **Admin Roles**, the Owner can add/remove `super_admin` or `moderator` accounts and tap any non-owner admin to toggle granular permissions (including `manage_access`).
-- **Premium Management**: Use **Users** or **Premium** in `/admin` to grant timed (e.g., 30 days), extended, or permanent premium access, or remove premium status.
+</details>
+
+<details>
+<summary><strong>🎛️ Admin Panel, Live Limits, Roles & Access Controls</strong></summary>
+
+- **Dashboard:** Run `/admin` for the full control panel.
+- **Free/Premium Limits:** Open **Free/Prem Limits** (or `/limits`) to edit file size, daily job count, concurrency, batch size, max video duration (`free_max_duration_sec`), and allowed codecs (`H.264`, `H.265`, `AV1`) / formats / resolutions live in MongoDB.
+- **Normal User Function Limits:** Inside `/limits` → **🎛️ Free Functions**, toggle individual features for free users: `/ddl`, `/batch`, `/merge`, `/af`, Subtitles, Watermark, Metadata, Advanced Settings, 10-bit Encoding, Custom Resolution, plus **Free Conc** (strict 1-task default) and **Free Merge** clip limits.
+- **Bot PM & Inline Access:** Inside `/admin` → **Access & Maint** (or `/access`, `/pmmode [on|off]`, `/inlinemode [on|off]`), admins with `manage_access` can close Bot PM tasks (restricting regular users to authorized groups) or toggle Inline Mode live.
+- **Admin Roles & Permissions:** Under `/admin` → **Admin Roles**, the Owner can add/remove `super_admin` or `moderator` accounts and toggle granular permissions (including `manage_access`).
+- **Premium Management:** Use **Users** or **Premium** in `/admin` to grant timed (e.g., 30 days), extended, or permanent premium access, or revoke it.
+
+</details>
 
 ---
 
 ## ⚙️ Environment Variables Reference
 
-See [.env.example](.env.example) for the full template. Key variables include:
+See [`.env.example`](.env.example) for the complete template.
 
 | Variable | Description | Default |
 |---|---|---|
-| `API_ID`, `API_HASH`, `BOT_TOKEN` | Telegram MTProto & BotFather credentials | Required |
+| `API_ID`, `API_HASH`, `BOT_TOKEN` | Telegram MTProto & BotFather credentials | `Required` |
 | `MONGO_URI`, `DATABASE_NAME` | MongoDB connection string & DB name | `video_encoder` |
-| `OWNER_ID`, `ADMIN_IDS` | Owner ID and comma-separated initial admin IDs | Required |
-| `BOT_USERNAME`, `LOG_CHANNEL` | Bot username (without `@`) and optional log channel ID | Optional |
+| `OWNER_ID`, `ADMIN_IDS` | Owner ID and comma-separated initial admin IDs | `Required` |
+| `BOT_USERNAME`, `LOG_CHANNEL` | Bot username (without `@`) and optional log channel ID | `Optional` |
 | `TEMP_DIR`, `TIMEZONE` | Temp processing folder and daily quota reset timezone | `/tmp/video_encoder`, `UTC` |
 | `FREE_MAX_FILE_SIZE_MB`, `FREE_DAILY_FILE_LIMIT`, `FREE_MAX_CONCURRENT_JOBS`, `FREE_MAX_BATCH_SIZE` | Initial Free tier defaults (editable live in `/limits`) | `1800`, `5`, `1`, `5` |
 | `PREMIUM_MAX_FILE_SIZE_MB`, `PREMIUM_DAILY_FILE_LIMIT`, `PREMIUM_MAX_CONCURRENT_JOBS`, `PREMIUM_MAX_BATCH_SIZE` | Initial Premium tier defaults (`0` = unlimited daily) | `1800`, `0`, `2`, `10` |
@@ -210,7 +339,6 @@ See [.env.example](.env.example) for the full template. Key variables include:
 
 ## 🧪 Running Tests
 
-Install dependencies and run the unit & acceptance test suite:
 ```bash
 pip install -r requirements.txt
 pytest -v
@@ -220,16 +348,30 @@ pytest -v
 
 ## 🩺 Troubleshooting
 
-- **FFmpeg not found**: Verify the FFmpeg buildpack is listed **before** `heroku/python` (`heroku buildpacks`), or use the provided `Dockerfile`.
-- **Bot not responding in group**: Confirm the group is authorized with `/authorize` and check `/groupinfo`.
-- **Private delivery fails in groups**: Telegram prevents bots from messaging users who have never started the bot privately. Users should tap the provided **Start Bot Privately** link first.
-- **MongoDB connection timeout**: Whitelist `0.0.0.0/0` in MongoDB Atlas Network Access for Heroku dynamic IPs.
+| Issue | Resolution |
+|---|---|
+| **FFmpeg not found** | Ensure the FFmpeg buildpack is listed **before** `heroku/python` (`heroku buildpacks`), or deploy via `Dockerfile`. |
+| **Bot silent in group** | Verify the group is authorized with `/authorize` and inspect permissions with `/groupinfo`. |
+| **Private delivery fails in groups** | Telegram blocks bots from DMing users who haven't started them first—have users tap the **Start Bot Privately** link. |
+| **MongoDB connection timeout** | Whitelist `0.0.0.0/0` in MongoDB Atlas Network Access for Heroku's dynamic IPs. |
 
 ---
 
 ## 🔒 Security Notes
 
-- Never commit `.env` or `*.session` files.
-- `/ddl` and `/batch` validate URLs against SSRF (blocking `localhost`, loopback, private RFC1918 ranges, link-local metadata `169.254.169.254`, and unsafe redirects).
-- FFmpeg always executes via `asyncio.create_subprocess_exec` without `shell=True`, and custom FFmpeg parameters are strictly whitelisted.
-- Inline callbacks verify job ownership / admin authorization to prevent unauthorized tampering in groups.
+> [!CAUTION]
+> Never commit `.env` or `*.session` files to version control.
+
+- **SSRF Protection:** `/ddl` and `/batch` validate URLs to block `localhost`, loopback, private RFC1918 ranges, link-local metadata (`169.254.169.254`), and unsafe redirects.
+- **Safe Subprocess Execution:** FFmpeg always runs via `asyncio.create_subprocess_exec` without `shell=True`, with strictly whitelisted custom parameters.
+- **Callback Ownership:** Inline callbacks verify job ownership and admin authorization to prevent tampering in group chats.
+
+<div align="center">
+
+<br/>
+
+<sub><strong>Video Encoder Bot</strong> · Powered by Python, Pyrofork, FFmpeg &amp; MongoDB</sub>
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:7C3AED,50:312E81,100:0F172A&height=100&section=footer" width="100%" alt="Footer Wave" />
+
+</div>
