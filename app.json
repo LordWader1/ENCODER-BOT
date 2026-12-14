@@ -1,0 +1,178 @@
+{
+  "name": "Advanced Telegram Video Encoder Bot",
+  "description": "Production-ready Telegram video encoder, compressor, and media processing bot powered by Pyrofork, FFmpeg, FFprobe, and MongoDB.",
+  "repository": "https://github.com/your-username/video-encoder-bot",
+  "keywords": [
+    "telegram",
+    "bot",
+    "pyrofork",
+    "ffmpeg",
+    "video-encoder",
+    "mongodb"
+  ],
+  "buildpacks": [
+    {
+      "url": "https://github.com/jonathanong/heroku-buildpack-ffmpeg-latest.git"
+    },
+    {
+      "url": "heroku/python"
+    }
+  ],
+  "formation": {
+    "worker": {
+      "quantity": 1,
+      "size": "basic"
+    }
+  },
+  "env": {
+    "API_ID": {
+      "description": "Telegram API ID from https://my.telegram.org",
+      "required": true
+    },
+    "API_HASH": {
+      "description": "Telegram API Hash from https://my.telegram.org",
+      "required": true
+    },
+    "BOT_TOKEN": {
+      "description": "Telegram Bot Token from @BotFather",
+      "required": true
+    },
+    "MONGO_URI": {
+      "description": "MongoDB Atlas connection URI",
+      "required": true
+    },
+    "DATABASE_NAME": {
+      "description": "MongoDB database name",
+      "value": "video_encoder",
+      "required": false
+    },
+    "OWNER_ID": {
+      "description": "Numeric Telegram User ID of the bot owner",
+      "required": true
+    },
+    "ADMIN_IDS": {
+      "description": "Comma-separated Telegram User IDs of initial bot admins",
+      "value": "",
+      "required": false
+    },
+    "BOT_USERNAME": {
+      "description": "Bot username without @",
+      "required": false
+    },
+    "LOG_CHANNEL": {
+      "description": "Optional log channel ID (0 to disable)",
+      "value": "0",
+      "required": false
+    },
+    "TEMP_DIR": {
+      "description": "Temporary directory for media processing",
+      "value": "/tmp/video_encoder",
+      "required": false
+    },
+    "TIMEZONE": {
+      "description": "Timezone for daily quota resets (e.g. UTC, Asia/Kolkata)",
+      "value": "UTC",
+      "required": false
+    },
+    "FREE_MAX_FILE_SIZE_MB": {
+      "description": "Initial max file size in MB for free users",
+      "value": "1800",
+      "required": false
+    },
+    "FREE_DAILY_FILE_LIMIT": {
+      "description": "Initial daily accepted job limit for free users",
+      "value": "5",
+      "required": false
+    },
+    "FREE_MAX_CONCURRENT_JOBS": {
+      "description": "Initial max concurrent jobs for free users",
+      "value": "1",
+      "required": false
+    },
+    "FREE_MAX_BATCH_SIZE": {
+      "description": "Initial max batch size for free users",
+      "value": "5",
+      "required": false
+    },
+    "FREE_MAX_MERGE_FILES": {
+      "description": "Initial max clips per /merge job for free users",
+      "value": "5",
+      "required": false
+    },
+    "PREMIUM_MAX_FILE_SIZE_MB": {
+      "description": "Initial max file size in MB for premium users",
+      "value": "1800",
+      "required": false
+    },
+    "PREMIUM_DAILY_FILE_LIMIT": {
+      "description": "Initial daily job limit for premium users (0 = unlimited)",
+      "value": "0",
+      "required": false
+    },
+    "PREMIUM_MAX_CONCURRENT_JOBS": {
+      "description": "Initial max concurrent jobs for premium users",
+      "value": "2",
+      "required": false
+    },
+    "PREMIUM_MAX_BATCH_SIZE": {
+      "description": "Initial max batch size for premium users",
+      "value": "10",
+      "required": false
+    },
+    "PREMIUM_MAX_MERGE_FILES": {
+      "description": "Initial max clips per /merge job for premium users",
+      "value": "10",
+      "required": false
+    },
+    "GROUP_MODE_ENABLED": {
+      "description": "Enable bot functionality in authorized groups",
+      "value": "True",
+      "required": false
+    },
+    "GROUP_AUTH_REQUIRED": {
+      "description": "Require /authorize in groups before encoding",
+      "value": "True",
+      "required": false
+    },
+    "GROUP_DELIVERY_MODE": {
+      "description": "Default group delivery mode: group, private, or ask",
+      "value": "ask",
+      "required": false
+    },
+    "PM_MODE_ENABLED": {
+      "description": "Allow regular users to run encoding tasks in Bot PM (False = authorized groups only)",
+      "value": "True",
+      "required": false
+    },
+    "INLINE_MODE_ENABLED": {
+      "description": "Enable Telegram inline mode",
+      "value": "True",
+      "required": false
+    },
+    "MAX_CONCURRENT_JOBS": {
+      "description": "Global concurrent worker count",
+      "value": "2",
+      "required": false
+    },
+    "MAX_QUEUE_SIZE": {
+      "description": "Maximum pending jobs allowed in global queue",
+      "value": "500",
+      "required": false
+    },
+    "BOT_WORKERS": {
+      "description": "Pyrofork update worker count",
+      "value": "16",
+      "required": false
+    },
+    "RATE_LIMIT_PER_MIN": {
+      "description": "Per-user command rate limit per minute",
+      "value": "20",
+      "required": false
+    },
+    "MAINTENANCE_MODE": {
+      "description": "Start bot in maintenance mode",
+      "value": "False",
+      "required": false
+    }
+  }
+}

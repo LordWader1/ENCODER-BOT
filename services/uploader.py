@@ -1,0 +1,246 @@
+"""
+Telegram media uploader with Pillow thumbnail optimization, progress bar, retries,
+and group/private delivery mode support.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from typing import Optional
+
+from PIL import Image
+from pyrogram import Client
+from pyrogram.errors import FloodWait, PeerIdInvalid, UserIsBlocked
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from config import config
+from services.ffmpeg import generate_thumbnail
+from services.ffprobe import MediaInfo, probe_media
+from services.progress import ProgressReporter, format_transfer_progress
+from utils.formatting import compression_ratio_str, escape_html, format_bytes, format_duration
+from utils.logger import logger
+
+
+class UploadCancelledError(Exception):
+    pass
+
+
+def _prepare_jpeg_thumb(raw_thumb: str) -> Optional[str]:
+    """Resizes thumbnail to Telegram-recommended <=320x320 JPEG under 200KB."""
+    if not raw_thumb or not os.path.exists(raw_thumb):
+        return None
+    try:
+        out_path = raw_thumb + "_opt.jpg"
+        with Image.open(raw_thumb) as img:
+            img = img.convert("RGB")
+            img.thumbnail((320, 320))
+            img.save(out_path, format="JPEG", quality=85, optimize=True)
+        return out_path
+    except Exception as exc:
+        logger.debug("Pillow thumbnail optimization failed: %s", exc)
+        return raw_thumb
+
+
+def build_completion_caption(
+    file_name: str,
+    original_size: int,
+    encoded_size: int,
+    encode_seconds: float,
+    codec: str,
+    resolution: str,
+    output_format: str,
+) -> str:
+    ratio = compression_ratio_str(original_size, encoded_size)
+    return (
+        f"✅ <b>ENCODING COMPLETED</b>\n\n"
+        f"📄 <b>File:</b> <code>{escape_html(file_name)}</code>\n"
+        f"📦 <b>Original Size:</b> {format_bytes(original_size)}\n"
+        f"📉 <b>Encoded Size:</b> {format_bytes(encoded_size)}\n"
+        f"💾 <b>Compression:</b> {ratio}\n"
+        f"⏱ <b>Encoding Duration:</b> {format_duration(encode_seconds)}\n"
+        f"🎬 <b>Codec:</b> <code>{escape_html(codec)}</code> | "
+        f"<b>Resolution:</b> <code>{escape_html(resolution)}</code> | "
+        f"<b>Format:</b> <code>{escape_html(output_format.upper())}</code>"
+    )
+
+
+async def upload_encoded_media(
+    client: Client,
+    target_chat_id: int,
+    reply_to_message_id: Optional[int],
+    output_path: str,
+    caption: str,
+    job_id: str,
+    reporter: Optional[ProgressReporter],
+    cancel_event: asyncio.Event,
+    as_document: bool = False,
+    max_retries: int = 3,
+) -> Message:
+    """
+    Uploads the encoded video or document to Telegram with progress reporting and retries.
+    """
+    if not os.path.exists(output_path):
+        raise FileNotFoundError(f"Output file not found: {output_path}")
+
+    file_size = os.path.getsize(output_path)
+    max_tg_bytes = config.TELEGRAM_MAX_FILE_SIZE_MB * 1024 * 1024
+    if file_size > max_tg_bytes:
+        raise ValueError(
+            f"Encoded file ({format_bytes(file_size)}) exceeds Telegram MTProto bot upload limit "
+            f"({config.TELEGRAM_MAX_FILE_SIZE_MB} MB)."
+        )
+
+    file_name = os.path.basename(output_path)
+    out_media: Optional[MediaInfo] = None
+    try:
+        out_media = await probe_media(output_path)
+    except Exception:
+        out_media = None
+
+    thumb_path: Optional[str] = None
+    raw_thumb = output_path + ".thumb.jpg"
+    try:
+        generated = await generate_thumbnail(
+            output_path,
+            raw_thumb,
+            duration=(out_media.duration if out_media else 0.0),
+        )
+        if generated:
+            thumb_path = _prepare_jpeg_thumb(generated)
+    except Exception:
+        thumb_path = None
+
+    is_streamable_video = (not as_document) and output_path.lower().endswith((".mp4", ".mkv", ".mov"))
+    last_exc: Optional[Exception] = None
+
+    try:
+        for attempt in range(1, max_retries + 1):
+            if cancel_event.is_set():
+                raise UploadCancelledError("Upload cancelled.")
+
+            started_at = time.monotonic()
+            loop = asyncio.get_running_loop()
+
+            def _progress_cb(current: int, total: int) -> None:
+                if cancel_event.is_set():
+                    raise UploadCancelledError("Upload cancelled.")
+                if reporter:
+                    text = format_transfer_progress(
+                        "⬆️ UPLOADING ENCODED FILE",
+                        file_name,
+                        current,
+                        total or file_size,
+                        started_at,
+                        job_id,
+                    )
+                    asyncio.run_coroutine_threadsafe(reporter.update(text), loop)
+
+            try:
+                if is_streamable_video:
+                    sent = await client.send_video(
+                        chat_id=target_chat_id,
+                        video=output_path,
+                        caption=caption,
+                        duration=int(out_media.duration) if out_media else 0,
+                        width=out_media.width if out_media else 0,
+                        height=out_media.height if out_media else 0,
+                        thumb=thumb_path,
+                        supports_streaming=output_path.lower().endswith(".mp4"),
+                        reply_to_message_id=reply_to_message_id,
+                        progress=_progress_cb,
+                    )
+                else:
+                    sent = await client.send_document(
+                        chat_id=target_chat_id,
+                        document=output_path,
+                        caption=caption,
+                        thumb=thumb_path,
+                        reply_to_message_id=reply_to_message_id,
+                        progress=_progress_cb,
+                    )
+                return sent
+            except (UserIsBlocked, PeerIdInvalid):
+                raise
+            except UploadCancelledError:
+                raise
+            except FloodWait as fw:
+                wait_s = min(int(getattr(fw, "value", 5)) + 1, 60)
+                logger.warning("FloodWait during upload (attempt %d): %ss", attempt, wait_s)
+                await asyncio.sleep(wait_s)
+                last_exc = fw
+            except Exception as exc:
+                last_exc = exc
+                logger.warning("Upload attempt %d/%d failed: %s", attempt, max_retries, exc)
+                if attempt < max_retries:
+                    await asyncio.sleep(2 * attempt)
+
+        raise RuntimeError(f"Upload failed after {max_retries} attempts: {last_exc}")
+    finally:
+        for tp in (raw_thumb, thumb_path):
+            if tp and os.path.exists(tp):
+                try:
+                    os.remove(tp)
+                except OSError:
+                    pass
+
+
+async def deliver_to_private_or_fallback(
+    client: Client,
+    user_id: int,
+    group_chat_id: int,
+    reply_to_message_id: Optional[int],
+    output_path: str,
+    caption: str,
+    job_id: str,
+    reporter: Optional[ProgressReporter],
+    cancel_event: asyncio.Event,
+    bot_username: str,
+) -> Optional[Message]:
+    """
+    Attempts private delivery to the requester. If the user hasn't started the bot
+    privately yet, sends instructions + deep link in the group.
+    """
+    try:
+        sent = await upload_encoded_media(
+            client=client,
+            target_chat_id=user_id,
+            reply_to_message_id=None,
+            output_path=output_path,
+            caption=caption,
+            job_id=job_id,
+            reporter=reporter,
+            cancel_event=cancel_event,
+        )
+        await client.send_message(
+            chat_id=group_chat_id,
+            text=f"📩 Job <code>{job_id}</code> completed and sent to your private chat.",
+            reply_to_message_id=reply_to_message_id,
+        )
+        return sent
+    except (UserIsBlocked, PeerIdInvalid):
+        deep_link = f"https://t.me/{bot_username}?start=help" if bot_username else None
+        buttons = []
+        if deep_link:
+            buttons.append([InlineKeyboardButton("🤖 Start Bot Privately", url=deep_link)])
+        await client.send_message(
+            chat_id=group_chat_id,
+            text=(
+                f"⚠️ Could not deliver job <code>{job_id}</code> privately.\n"
+                "Please start the bot in private chat first so it can send files to you."
+            ),
+            reply_to_message_id=reply_to_message_id,
+            reply_markup=InlineKeyboardMarkup(buttons) if buttons else None,
+        )
+        # Fallback: deliver in group so user doesn't lose their encode
+        return await upload_encoded_media(
+            client=client,
+            target_chat_id=group_chat_id,
+            reply_to_message_id=reply_to_message_id,
+            output_path=output_path,
+            caption=caption,
+            job_id=job_id,
+            reporter=reporter,
+            cancel_event=cancel_event,
+        )
