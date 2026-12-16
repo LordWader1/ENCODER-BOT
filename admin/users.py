@@ -41,7 +41,7 @@ def format_user_detail_text(user_doc: dict, usage: dict) -> str:
 def register_admin_users(app: Client) -> None:
     @app.on_message(filters.command("users"))
     async def cmd_users(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "manage_users"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "manage_users"):
             await message.reply_text("⛔ Permission denied.")
             return
         total = await db.count_users({})
