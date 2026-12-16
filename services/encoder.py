@@ -18,6 +18,7 @@ from services.ffmpeg import (
     detect_av1_sw_encoder,
     detect_hardware_encoders,
     is_ffmpeg_available,
+    normalize_video_codec,
 )
 from services.ffprobe import MediaInfo
 from services.progress import ProgressReporter, format_encode_progress
@@ -30,6 +31,14 @@ class EncodingCancelledError(Exception):
 
 class EncodingTimeoutError(Exception):
     """Raised when encoding exceeds the configured maximum duration."""
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        parsed = int(str(val).strip())
+        return max(0, parsed)
+    except (TypeError, ValueError):
+        return default
 
 
 async def _run_ffmpeg_once(
@@ -101,7 +110,7 @@ async def _run_ffmpeg_once(
             progress_state[k.strip()] = v.strip()
 
             if k.strip() == "progress":
-                out_us = int(progress_state.get("out_time_us") or 0)
+                out_us = _safe_int(progress_state.get("out_time_us"), 0)
                 out_sec = max(0.0, out_us / 1_000_000.0)
                 pct = (
                     min(99.9, (out_sec / media.duration) * 100.0)
@@ -110,7 +119,7 @@ async def _run_ffmpeg_once(
                 )
                 if v.strip() == "end":
                     pct = 100.0
-                out_size = int(progress_state.get("total_size") or 0)
+                out_size = _safe_int(progress_state.get("total_size"), 0)
                 speed = progress_state.get("speed", "N/A")
                 bitrate = progress_state.get("bitrate", "N/A")
 
@@ -162,7 +171,8 @@ async def run_encode_job(
         raise RuntimeError("FFmpeg binary is not installed on this server.")
 
     max_dur = int(max_encoding_duration or config.MAX_ENCODING_DURATION)
-    sw_codec = settings.get("video_codec", "libx264")
+    requested_codec = normalize_video_codec(settings.get("video_codec", "libx264"))
+    sw_codec = requested_codec
     if sw_codec == "libsvtav1":
         sw_codec = await detect_av1_sw_encoder()
     preset = settings.get("preset", "medium")
@@ -170,7 +180,7 @@ async def run_encode_job(
 
     if hw_accel_allowed and settings.get("use_hw_accel"):
         hw_map = await detect_hardware_encoders()
-        hw_encoder = hw_map.get(settings.get("video_codec", "libx264"))
+        hw_encoder = hw_map.get(requested_codec)
 
     started_at = time.monotonic()
 
@@ -298,10 +308,10 @@ async def run_merge_job(
             os.remove(output_path)
 
     reenc_settings = dict(settings)
-    v_codec = reenc_settings.get("video_codec", "libx264")
+    v_codec = normalize_video_codec(reenc_settings.get("video_codec", "libx264"))
     if v_codec == "libsvtav1":
         v_codec = await detect_av1_sw_encoder()
-        reenc_settings["video_codec"] = v_codec
+    reenc_settings["video_codec"] = v_codec
 
     cmd = build_merge_reencode_command(input_paths, medias, output_path, reenc_settings)
     logger.info("Job %s starting re-encode merge (%s) of %d clips", job_id, v_codec, len(input_paths))
