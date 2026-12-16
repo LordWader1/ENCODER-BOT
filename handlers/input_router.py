@@ -39,6 +39,7 @@ from keyboards.admin import (
 from keyboards.groups import group_settings_keyboard
 from keyboards.settings import user_settings_keyboard
 from services.cleanup import get_job_workspace
+from services.ffmpeg import normalize_video_codec
 from utils.validators import (
     is_supported_image_filename,
     is_supported_subtitle_filename,
@@ -177,14 +178,15 @@ def register_input_router(app: Client) -> None:
                 return
             settings = copy.deepcopy(job.get("encoding_settings") or {})
             if field == "crf":
+                max_crf = 63 if normalize_video_codec(settings.get("video_codec")) in {"libsvtav1", "libaom-av1"} else 51
                 try:
                     val = int(text)
-                    if not (0 <= val <= 51):
+                    if not (0 <= val <= max_crf):
                         raise ValueError()
                     settings["rate_mode"] = "crf"
                     settings["crf"] = val
                 except ValueError:
-                    await message.reply_text("❌ CRF must be an integer between 0 and 51.")
+                    await message.reply_text(f"❌ CRF must be an integer between 0 and {max_crf}.")
                     return
             elif field == "custom_resolution":
                 parsed = validate_custom_resolution(text)
@@ -483,6 +485,8 @@ def register_input_router(app: Client) -> None:
                 except ValueError:
                     await message.reply_text("❌ Expected an integer.")
                     return
+            elif field == "default_codec":
+                val = normalize_video_codec(text)
             s = await db.update_admin_settings({field: val})
             await message.reply_text("✅ Global encoding config updated.")
             try:
