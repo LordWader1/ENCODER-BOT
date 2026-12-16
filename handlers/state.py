@@ -23,11 +23,11 @@ from keyboards.encoding import (
     watermark_menu_keyboard,
 )
 from services.cleanup import cleanup_job_workspace
-from services.ffmpeg import default_encoding_settings, estimate_output_size_bytes
+from services.ffmpeg import default_encoding_settings, estimate_output_size_bytes, normalize_video_codec
 from services.ffprobe import MediaInfo
 from services.queue import queue_manager
 from utils.formatting import escape_html, format_bytes, format_duration
-from utils.limits import get_effective_limits
+from utils.limits import EffectiveLimits, get_effective_limits
 
 
 # In-memory store for active interactive media sessions (keyed by job_id)
@@ -80,6 +80,27 @@ async def clear_awaiting_input(user_id: int, chat_id: int) -> None:
     await db.delete_session(_prompt_session_key(user_id, chat_id))
 
 
+def clamp_settings_to_limits(enc_settings: Dict[str, Any], limits: EffectiveLimits) -> Dict[str, Any]:
+    """Ensures personal defaults cannot bypass updated admin tier or group limits."""
+    enc_settings["video_codec"] = normalize_video_codec(enc_settings.get("video_codec"))
+    if limits.allowed_codecs and enc_settings["video_codec"] not in limits.allowed_codecs:
+        enc_settings["video_codec"] = limits.allowed_codecs[0]
+    if limits.allowed_formats and enc_settings.get("output_format") not in limits.allowed_formats:
+        enc_settings["output_format"] = limits.allowed_formats[0]
+    if limits.allowed_resolutions and enc_settings.get("resolution") not in limits.allowed_resolutions:
+        enc_settings["resolution"] = "original"
+    if not limits.allow_subtitles and enc_settings.get("sub_mode") == "hardcode":
+        enc_settings["sub_mode"] = "copy"
+        enc_settings["force_subtitle"] = False
+    if not limits.allow_watermark and isinstance(enc_settings.get("watermark"), dict):
+        enc_settings["watermark"]["enabled"] = False
+    if not limits.allow_metadata:
+        enc_settings["remove_metadata"] = False
+    if not limits.allow_10bit and int(enc_settings.get("bit_depth", 8)) == 10:
+        enc_settings["bit_depth"] = 8
+    return enc_settings
+
+
 async def create_configuring_job(
     user_id: int,
     chat_id: int,
@@ -106,6 +127,9 @@ async def create_configuring_job(
         enc_settings["crf"] = int(adm_s.get("default_crf", 23))
         enc_settings["preset"] = adm_s.get("default_preset", "medium")
         enc_settings["resolution"] = adm_s.get("default_resolution", "original")
+
+    limits = await get_effective_limits(user_id, group_doc=group_doc)
+    enc_settings = clamp_settings_to_limits(enc_settings, limits)
 
     if media.audio_streams:
         enc_settings["audio_track_order"] = [s.audio_order for s in media.audio_streams]
