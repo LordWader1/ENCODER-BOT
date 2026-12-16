@@ -133,7 +133,7 @@ def _free_options_keyboard(s: dict) -> InlineKeyboardMarkup:
 def register_admin_limits(app: Client) -> None:
     @app.on_message(filters.command("limits"))
     async def cmd_limits(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "manage_limits"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "manage_limits"):
             await message.reply_text("⛔ Permission denied.")
             return
         s = await db.get_admin_settings()
