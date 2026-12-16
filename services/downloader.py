@@ -11,7 +11,7 @@ from typing import Optional
 from urllib.parse import unquote, urljoin, urlparse
 
 import aiohttp
-from pyrogram import Client
+from pyrogram import Client, StopTransmission
 from pyrogram.errors import FloodWait
 from pyrogram.types import Message
 
@@ -60,12 +60,11 @@ async def download_telegram_media(
             raise DownloadCancelledError("Download cancelled.")
 
         started_at = time.monotonic()
-        loop = asyncio.get_running_loop()
 
-        def _progress_cb(current: int, total: int) -> None:
+        async def _progress_cb(current: int, total: int) -> None:
             if cancel_event.is_set():
-                raise DownloadCancelledError("Download cancelled.")
-            if reporter:
+                raise StopTransmission()
+            if reporter and reporter.should_update():
                 text = format_transfer_progress(
                     "⬇️ DOWNLOADING TELEGRAM MEDIA",
                     safe_name,
@@ -74,7 +73,7 @@ async def download_telegram_media(
                     started_at,
                     job_id,
                 )
-                asyncio.run_coroutine_threadsafe(reporter.update(text), loop)
+                await reporter.update(text)
 
         try:
             downloaded = await asyncio.wait_for(
