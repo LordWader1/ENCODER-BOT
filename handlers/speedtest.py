@@ -9,7 +9,7 @@ import asyncio
 from pyrogram import Client, filters
 from pyrogram.types import Message
 
-from utils.formatting import progress_bar
+from utils.formatting import escape_html, progress_bar
 from utils.logger import logger
 from utils.permissions import check_user_not_banned
 
@@ -54,10 +54,10 @@ def register_speedtest_handlers(app: Client) -> None:
                 f"⬆️ <b>Upload:</b> <code>{ul:.2f} Mbps</code>\n"
                 f"   {ul_bar}\n"
                 f"🏓 <b>Latency (Ping):</b> <code>{ping:.1f} ms</code>\n\n"
-                f"🌍 <b>Test Server:</b> {srv.get('sponsor', 'Unknown')} "
-                f"({srv.get('name', '')}, {srv.get('country', '')})"
+                f"🌍 <b>Test Server:</b> {escape_html(str(srv.get('sponsor', 'Unknown')))} "
+                f"({escape_html(str(srv.get('name', '')))}, {escape_html(str(srv.get('country', '')))})"
             )
             await status_msg.edit_text(text)
         except Exception as exc:
             logger.warning("Speedtest failed: %s", exc)
-            await status_msg.edit_text(f"❌ Speedtest failed: <code>{exc}</code>")
+            await status_msg.edit_text(f"❌ Speedtest failed: <code>{escape_html(str(exc)[:300])}</code>")
