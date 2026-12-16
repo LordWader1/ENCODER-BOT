@@ -101,7 +101,7 @@ async def execute_broadcast(
 def register_admin_broadcast(app: Client) -> None:
     @app.on_message(filters.command("broadcast"))
     async def cmd_broadcast(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "broadcast"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "broadcast"):
             await message.reply_text("⛔ Permission denied.")
             return
         await message.reply_text(
