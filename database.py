@@ -253,6 +253,21 @@ class Database:
             upsert=True,
         )
 
+        # Backfill any newly added fields on existing admin_settings docs without overwriting admin edits
+        existing = await self.db.admin_settings.find_one({"_id": "global"}) or {}
+        missing_updates: Dict[str, Any] = {}
+        for k, v in default_admin_settings.items():
+            if k not in existing:
+                missing_updates[k] = v
+        if not existing.get("av1_seeded"):
+            cur_codecs = list(existing.get("free_allowed_codecs") or ["libx264", "libx265"])
+            if "libsvtav1" not in cur_codecs:
+                cur_codecs.append("libsvtav1")
+                missing_updates["free_allowed_codecs"] = cur_codecs
+            missing_updates["av1_seeded"] = True
+        if missing_updates:
+            await self.db.admin_settings.update_one({"_id": "global"}, {"$set": missing_updates})
+
         # Seed owner & initial admins if not yet registered
         if config.OWNER_ID:
             await self.db.admins.update_one(
