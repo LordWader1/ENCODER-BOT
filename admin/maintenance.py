@@ -45,6 +45,8 @@ async def perform_graceful_restart() -> None:
 def register_admin_maintenance(app: Client) -> None:
     @app.on_message(filters.command(["maintenance", "access"]))
     async def cmd_maintenance(client: Client, message: Message) -> None:
+        if not message.from_user:
+            return
         uid = message.from_user.id
         if not (
             await has_admin_permission(uid, "manage_maintenance")
@@ -57,7 +59,7 @@ def register_admin_maintenance(app: Client) -> None:
 
     @app.on_message(filters.command("pmmode"))
     async def cmd_pmmode(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "manage_access"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "manage_access"):
             await message.reply_text("⛔ Missing <code>manage_access</code> permission.")
             return
         s = await db.get_admin_settings()
@@ -75,7 +77,7 @@ def register_admin_maintenance(app: Client) -> None:
 
     @app.on_message(filters.command("inlinemode"))
     async def cmd_inlinemode(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "manage_access"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "manage_access"):
             await message.reply_text("⛔ Missing <code>manage_access</code> permission.")
             return
         s = await db.get_admin_settings()
@@ -93,7 +95,7 @@ def register_admin_maintenance(app: Client) -> None:
 
     @app.on_message(filters.command("restart"))
     async def cmd_restart(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "manage_maintenance"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "manage_maintenance"):
             await message.reply_text("⛔ Permission denied.")
             return
         await message.reply_text(
