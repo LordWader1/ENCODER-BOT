@@ -31,12 +31,14 @@ from keyboards.encoding import (
 from keyboards.groups import group_settings_keyboard, unauthorize_confirm_keyboard
 from keyboards.main import help_keyboard, start_keyboard
 from keyboards.settings import user_settings_keyboard
+from services.encoder import _safe_int
 from services.ffmpeg import (
     build_ffmpeg_command,
     build_merge_concat_demuxer_command,
     build_merge_reencode_command,
     default_encoding_settings,
     estimate_output_size_bytes,
+    normalize_video_codec,
 )
 from services.ffprobe import AudioStreamInfo, MediaInfo, SubtitleStreamInfo
 from utils.limits import EffectiveLimits
@@ -199,7 +201,23 @@ def test_ffmpeg_av1_command_builder():
     assert "yuv420p10le" in cmd
     assert "-tune" not in cmd
     p_idx = cmd.index("-preset")
-    assert cmd[p_idx + 1] == "6"
+    assert cmd[p_idx + 1] == "5"
+
+    # SVT-AV1 CBR mode must not pass -maxrate/-bufsize (unsupported in random-access mode)
+    s_cbr = default_encoding_settings()
+    s_cbr["video_codec"] = "av1"
+    s_cbr["rate_mode"] = "cbr"
+    s_cbr["video_bitrate"] = "1500k"
+    cmd_cbr = build_ffmpeg_command("/tmp/in.mkv", "/tmp/out.mp4", media, s_cbr)
+    assert "libsvtav1" in cmd_cbr
+    assert "-b:v" in cmd_cbr
+    assert "-maxrate" not in cmd_cbr
+    assert "-bufsize" not in cmd_cbr
+
+    assert normalize_video_codec("av1") == "libsvtav1"
+    assert normalize_video_codec("hevc") == "libx265"
+    assert _safe_int("N/A", 0) == 0
+    assert _safe_int("12345", 0) == 12345
 
     s_aom = default_encoding_settings()
     s_aom["video_codec"] = "libaom-av1"
