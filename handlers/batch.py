@@ -16,13 +16,14 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 
 from database import db
 from handlers.download import extract_media_descriptor
-from handlers.state import clear_awaiting_input, set_awaiting_input
+from handlers.state import clamp_settings_to_limits, clear_awaiting_input, set_awaiting_input
 from services.ffmpeg import default_encoding_settings
 from services.group_auth import check_group_access
 from services.queue import generate_job_id, queue_manager
 from services.quota import get_remaining_daily_quota
 from services.subscription import enforce_force_subscription
 from utils.formatting import escape_html, format_bytes
+from utils.limits import get_effective_limits
 from utils.permissions import check_pm_access, check_user_not_banned, verify_callback_owner
 from utils.validators import validate_url_ssrf
 
@@ -255,6 +256,8 @@ def register_batch_handlers(app: Client) -> None:
             return
 
         if action == "go":
+            if not await check_pm_access(query):
+                return
             items = list(draft["items"])
             if not items:
                 await query.answer("Add at least 1 video or URL first.", show_alert=True)
@@ -265,8 +268,12 @@ def register_batch_handlers(app: Client) -> None:
             await query.answer("Queuing batch jobs...")
 
             user_doc = await db.get_user(draft["user_id"])
-            base_settings = default_encoding_settings((user_doc or {}).get("user_settings"))
             group_doc = draft.get("group_doc")
+            limits = await get_effective_limits(draft["user_id"], group_doc=group_doc)
+            base_settings = clamp_settings_to_limits(
+                default_encoding_settings((user_doc or {}).get("user_settings")),
+                limits,
+            )
             delivery_mode = "chat"
             if group_doc:
                 dm = group_doc.get("group_settings", {}).get("delivery_mode", "ask")
