@@ -60,16 +60,38 @@ HW_ENCODER_CANDIDATES = {
 }
 
 AV1_SVT_PRESET_MAP: Dict[str, str] = {
-    "ultrafast": "12",
-    "superfast": "10",
-    "veryfast": "9",
-    "faster": "8",
-    "fast": "7",
-    "medium": "6",
+    "ultrafast": "8",
+    "superfast": "8",
+    "veryfast": "7",
+    "faster": "7",
+    "fast": "6",
+    "medium": "5",
     "slow": "4",
     "slower": "3",
     "veryslow": "2",
 }
+
+CODEC_ALIASES: Dict[str, str] = {
+    "av1": "libsvtav1",
+    "svtav1": "libsvtav1",
+    "libsvtav1": "libsvtav1",
+    "libaom-av1": "libaom-av1",
+    "aom": "libaom-av1",
+    "librav1e": "librav1e",
+    "rav1e": "librav1e",
+    "h264": "libx264",
+    "x264": "libx264",
+    "libx264": "libx264",
+    "h265": "libx265",
+    "hevc": "libx265",
+    "x265": "libx265",
+    "libx265": "libx265",
+}
+
+
+def normalize_video_codec(codec: str | None) -> str:
+    raw = str(codec or "libx264").strip().lower()
+    return CODEC_ALIASES.get(raw, "libx264")
 
 AV1_AOM_CPU_USED_MAP: Dict[str, str] = {
     "ultrafast": "8",
@@ -272,7 +294,8 @@ def estimate_output_size_bytes(media: MediaInfo, settings: Dict[str, Any]) -> in
 
     # CRF factor (~23 baseline -> ~0.65x of raw/high-bitrate source; +/- 12% per CRF step)
     crf_factor = 0.65 * (0.89 ** (crf - 23))
-    codec_factor = {"libx265": 0.72, "libsvtav1": 0.56, "libaom-av1": 0.56}.get(codec, 1.0)
+    codec_norm = normalize_video_codec(codec)
+    codec_factor = {"libx265": 0.72, "libsvtav1": 0.56, "libaom-av1": 0.56, "librav1e": 0.58}.get(codec_norm, 1.0)
     est_video_bps = max(120_000, base_video_bps * res_factor * crf_factor * codec_factor)
     return int(((est_video_bps + audio_bps) / 8.0) * media.duration)
 
@@ -438,8 +461,13 @@ def build_ffmpeg_command(
         moving = bool(wm.get("moving", False))
         x_expr, y_expr = _build_position_expr(wm.get("position", "bottom_right"), margin, moving)
         enable_expr = _build_enable_expr(float(wm.get("start_sec", 0)), float(wm.get("end_sec", 0)))
+        fontfile_opt = ""
+        if os.name == "nt":
+            win_font = "C:\\Windows\\Fonts\\arial.ttf"
+            if os.path.exists(win_font):
+                fontfile_opt = f"fontfile='{_escape_ffmpeg_filter_value(win_font)}':"
         vf_parts.append(
-            f"drawtext=text='{text_esc}':fontsize={font_size}:"
+            f"drawtext={fontfile_opt}text='{text_esc}':fontsize={font_size}:"
             f"fontcolor=white@{opacity:.2f}:shadowcolor=black@{opacity * 0.7:.2f}:"
             f"shadowx=2:shadowy=2:x={x_expr}:y={y_expr}{enable_expr}"
         )
@@ -551,9 +579,7 @@ def build_ffmpeg_command(
         cmd.append("-sn")
 
     # Video codec & quality options
-    sw_codec = settings.get("video_codec", "libx264")
-    if sw_codec not in {"libx264", "libx265", "libsvtav1", "libaom-av1", "librav1e"}:
-        sw_codec = "libx264"
+    sw_codec = normalize_video_codec(settings.get("video_codec", "libx264"))
     v_codec = hw_encoder if hw_encoder else sw_codec
     cmd.extend(["-c:v", v_codec])
 
@@ -579,13 +605,11 @@ def build_ffmpeg_command(
         else:
             cmd.extend(["-b:v", str(settings.get("video_bitrate", "2000k"))])
     elif v_codec == "libsvtav1":
-        cmd.extend(["-preset", AV1_SVT_PRESET_MAP.get(preset, "6")])
+        cmd.extend(["-preset", AV1_SVT_PRESET_MAP.get(preset, "5")])
         if rate_mode == "crf":
             cmd.extend(["-crf", str(crf)])
-        elif rate_mode == "cbr":
-            vb = str(settings.get("video_bitrate", "1500k"))
-            cmd.extend(["-b:v", vb, "-maxrate", vb, "-bufsize", "3000k"])
         else:
+            # SVT-AV1 random-access mode does not support -maxrate/-bufsize with -b:v (CBR); use VBR target bitrate
             cmd.extend(["-b:v", str(settings.get("video_bitrate", "1500k"))])
     elif v_codec == "libaom-av1":
         cmd.extend(["-cpu-used", AV1_AOM_CPU_USED_MAP.get(preset, "4")])
@@ -796,15 +820,13 @@ def build_merge_reencode_command(
     else:
         cmd.append("-an")
 
-    v_codec = settings.get("video_codec", "libx264")
-    if v_codec not in {"libx264", "libx265", "libsvtav1", "libaom-av1", "librav1e"}:
-        v_codec = "libx264"
+    v_codec = normalize_video_codec(settings.get("video_codec", "libx264"))
     cmd.extend(["-c:v", v_codec])
 
-    crf = max(0, min(51, int(settings.get("crf", 23))))
+    crf = max(0, min(63 if v_codec in {"libsvtav1", "libaom-av1"} else 51, int(settings.get("crf", 23))))
     preset = str(settings.get("preset", "medium"))
     if v_codec == "libsvtav1":
-        cmd.extend(["-preset", AV1_SVT_PRESET_MAP.get(preset, "6"), "-crf", str(crf)])
+        cmd.extend(["-preset", AV1_SVT_PRESET_MAP.get(preset, "5"), "-crf", str(crf)])
     elif v_codec == "libaom-av1":
         cmd.extend(["-cpu-used", AV1_AOM_CPU_USED_MAP.get(preset, "4"), "-crf", str(crf), "-b:v", "0"])
     elif v_codec == "librav1e":
