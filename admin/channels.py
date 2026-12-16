@@ -33,7 +33,7 @@ def format_fsub_text(admin_settings: dict, channels: list[dict]) -> str:
 def register_admin_channels(app: Client) -> None:
     @app.on_message(filters.command("forcesub"))
     async def cmd_forcesub(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "manage_channels"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "manage_channels"):
             await message.reply_text("⛔ Permission denied.")
             return
         s = await db.get_admin_settings()
