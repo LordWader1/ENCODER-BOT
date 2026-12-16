@@ -31,6 +31,9 @@ class ProgressReporter:
         self._last_text: str = ""
         self._lock = asyncio.Lock()
 
+    def should_update(self) -> bool:
+        return bool(self.message) and (time.monotonic() - self._last_edit) >= self.min_interval
+
     async def update(self, text: str, force: bool = False) -> None:
         if not self.message:
             return
