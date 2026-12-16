@@ -64,7 +64,7 @@ async def build_stats_text(days: int = 1) -> str:
 def register_admin_statistics(app: Client) -> None:
     @app.on_message(filters.command("stats"))
     async def cmd_stats(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "view_stats"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "view_stats"):
             await message.reply_text("⛔ Permission denied.")
             return
         await message.reply_text(await build_stats_text(1), reply_markup=_stats_keyboard(1))
