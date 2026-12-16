@@ -11,7 +11,7 @@ import time
 from typing import Optional
 
 from PIL import Image
-from pyrogram import Client
+from pyrogram import Client, StopTransmission
 from pyrogram.errors import FloodWait, PeerIdInvalid, UserIsBlocked
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -121,12 +121,11 @@ async def upload_encoded_media(
                 raise UploadCancelledError("Upload cancelled.")
 
             started_at = time.monotonic()
-            loop = asyncio.get_running_loop()
 
-            def _progress_cb(current: int, total: int) -> None:
+            async def _progress_cb(current: int, total: int) -> None:
                 if cancel_event.is_set():
-                    raise UploadCancelledError("Upload cancelled.")
-                if reporter:
+                    raise StopTransmission()
+                if reporter and reporter.should_update():
                     text = format_transfer_progress(
                         "⬆️ UPLOADING ENCODED FILE",
                         file_name,
@@ -135,7 +134,7 @@ async def upload_encoded_media(
                         started_at,
                         job_id,
                     )
-                    asyncio.run_coroutine_threadsafe(reporter.update(text), loop)
+                    await reporter.update(text)
 
             try:
                 if is_streamable_video:
