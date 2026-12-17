@@ -19,7 +19,13 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from config import config
 from database import db, utcnow
-from services.cleanup import check_system_resources, cleanup_job_workspace, get_job_workspace
+from services.cleanup import (
+    check_system_resources,
+    cleanup_job_workspace,
+    get_job_workspace,
+    get_memory_profile,
+    trim_process_memory,
+)
 from services.downloader import (
     DownloadCancelledError,
     DownloadSizeExceededError,
@@ -109,6 +115,20 @@ class JobQueueManager:
         admin_settings = await db.get_admin_settings()
         num_workers = max(1, int(admin_settings.get("concurrent_job_limit", config.MAX_CONCURRENT_JOBS)))
         max_ffmpeg = max(1, int(admin_settings.get("max_ffmpeg_processes", config.MAX_FFMPEG_PROCESSES)))
+        mem_profile = get_memory_profile()
+        if mem_profile.is_strict_low_memory:
+            capped = max(1, mem_profile.recommended_max_ffmpeg)
+            if num_workers > capped or max_ffmpeg > capped:
+                logger.info(
+                    "Low-memory host (%.0f MB RAM): capping workers (%d->%d) and FFmpeg processes (%d->%d).",
+                    mem_profile.total_ram_mb,
+                    num_workers,
+                    capped,
+                    max_ffmpeg,
+                    capped,
+                )
+                num_workers = min(num_workers, capped)
+                max_ffmpeg = min(max_ffmpeg, capped)
         self._ffmpeg_semaphore = asyncio.Semaphore(max_ffmpeg)
 
         for idx in range(num_workers):
@@ -140,11 +160,12 @@ class JobQueueManager:
         while self._running:
             try:
                 await asyncio.sleep(300)
-                evicted = evict_expired_configuring_sessions(max_age_seconds=2700)
-                evicted += evict_expired_batch_drafts(max_age_seconds=2700)
-                evicted += evict_expired_merge_drafts(max_age_seconds=2700)
+                evicted = evict_expired_configuring_sessions(max_age_seconds=1200)
+                evicted += evict_expired_batch_drafts(max_age_seconds=1200)
+                evicted += evict_expired_merge_drafts(max_age_seconds=1200)
                 stale = cleanup_stale_temp_dirs(max_age_seconds=3600 * 6)
                 if evicted or stale:
+                    trim_process_memory()
                     logger.info("Periodic cleanup: evicted %d expired session(s), %d stale dir(s).", evicted, stale)
             except asyncio.CancelledError:
                 break
@@ -391,6 +412,7 @@ class JobQueueManager:
             source_type = job.get("source_type", "telegram")
             enc_settings = job.get("encoding_settings") or {}
             out_fmt = str(enc_settings.get("output_format", "mp4")).lower()
+            reply_to_id = rt.source_message.id if rt.source_message else None
 
             if source_type == "merge":
                 merge_items = job.get("merge_items") or []
@@ -439,6 +461,11 @@ class JobQueueManager:
                     merge_paths.append(c_path)
                     merge_medias.append(c_media)
                     total_orig_size += c_media.file_size or os.path.getsize(c_path)
+
+                rt.merge_messages.clear()
+                rt.source_message = None
+                rt.media_info = None
+                trim_process_memory()
 
                 total_dur = sum(max(0.0, m.duration) for m in merge_medias)
                 if limits.max_duration_sec > 0 and total_dur > limits.max_duration_sec:
@@ -517,6 +544,9 @@ class JobQueueManager:
                 media = rt.media_info
                 if not media:
                     media = await probe_media(input_path)
+                rt.source_message = None
+                rt.media_info = None
+                trim_process_memory()
                 if limits.max_duration_sec > 0 and media.duration > limits.max_duration_sec:
                     raise ValueError(
                         f"Video duration ({int(media.duration)}s) exceeds your tier limit "
@@ -566,7 +596,6 @@ class JobQueueManager:
             )
 
             delivery_mode = job.get("delivery_mode", "chat")
-            reply_to_id = rt.source_message.id if rt.source_message else None
 
             if job.get("group_id") and delivery_mode == "private":
                 await deliver_to_private_or_fallback(
@@ -668,6 +697,7 @@ class JobQueueManager:
             self._cleanup_runtime(job_id)
             if admin_settings.get("auto_cleanup", True):
                 cleanup_job_workspace(job_id)
+            trim_process_memory()
 
     async def _notify_log_channel(self, client: Client, text: str) -> None:
         if not config.LOG_CHANNEL:
