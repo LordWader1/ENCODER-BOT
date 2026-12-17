@@ -34,6 +34,8 @@ from utils.limits import EffectiveLimits, get_effective_limits
 # Stores {"media": MediaInfo, "local_path": str, "source_message": Message | None, "group_doc": dict | None}
 CONFIGURING_SESSIONS: Dict[str, Dict[str, Any]] = {}
 INSPECT_CANCEL_EVENTS: Dict[str, asyncio.Event] = {}
+_MAX_CONFIGURING_SESSIONS = 200
+_MAX_INSPECT_CANCEL_EVENTS = 200
 
 
 def get_configuring_session(job_id: str) -> Optional[Dict[str, Any]]:
@@ -41,12 +43,19 @@ def get_configuring_session(job_id: str) -> Optional[Dict[str, Any]]:
 
 
 def set_configuring_session(job_id: str, payload: Dict[str, Any]) -> None:
+    if len(CONFIGURING_SESSIONS) >= _MAX_CONFIGURING_SESSIONS and job_id not in CONFIGURING_SESSIONS:
+        evict_expired_configuring_sessions(max_age_seconds=1200)
+        while len(CONFIGURING_SESSIONS) >= _MAX_CONFIGURING_SESSIONS:
+            oldest_jid = next(iter(CONFIGURING_SESSIONS))
+            CONFIGURING_SESSIONS.pop(oldest_jid, None)
+            INSPECT_CANCEL_EVENTS.pop(oldest_jid, None)
+            cleanup_job_workspace(oldest_jid)
     data = dict(payload)
     data.setdefault("created_at_mono", time.monotonic())
     CONFIGURING_SESSIONS[job_id] = data
 
 
-def evict_expired_configuring_sessions(max_age_seconds: int = 2700) -> int:
+def evict_expired_configuring_sessions(max_age_seconds: int = 1200) -> int:
     now = time.monotonic()
     expired = [
         jid
@@ -57,10 +66,14 @@ def evict_expired_configuring_sessions(max_age_seconds: int = 2700) -> int:
         CONFIGURING_SESSIONS.pop(jid, None)
         INSPECT_CANCEL_EVENTS.pop(jid, None)
         cleanup_job_workspace(jid)
+    while len(INSPECT_CANCEL_EVENTS) > _MAX_INSPECT_CANCEL_EVENTS:
+        oldest_evt = next(iter(INSPECT_CANCEL_EVENTS))
+        INSPECT_CANCEL_EVENTS.pop(oldest_evt, None)
     return len(expired)
 
 
 def pop_configuring_session(job_id: str) -> Optional[Dict[str, Any]]:
+    INSPECT_CANCEL_EVENTS.pop(job_id, None)
     return CONFIGURING_SESSIONS.pop(job_id, None)
 
 
@@ -271,19 +284,16 @@ async def render_encoding_view(job_id: str, view: str = "main") -> tuple[str, An
 
     if view == "subtitles":
         ext_sub = settings.get("external_sub_path")
-        ext_sub_name = (
-            ext_sub.replace("\\", "/").split("/")[-1] if ext_sub else "None"
-        )
         text = (
             f"💬 <b>SUBTITLE & FORCE-SUB SETTINGS</b>\n\n"
             f"• Embedded Tracks: <b>{len(media.subtitle_streams)}</b>\n"
             f"• Mode: <code>{settings.get('sub_mode')}</code> | "
             f"Force Sub: <code>{'ON' if settings.get('force_subtitle') else 'OFF'}</code>\n"
             f"• Preferred Lang: <code>{settings.get('preferred_sub_lang', 'eng')}</code>\n"
-            f"• External Sub: <code>{escape_html(ext_sub_name)}</code>"
+            f"• External Sub: <code>{escape_html(ext_sub.split('/')[-1].split('\\\\')[-1]) if ext_sub else 'None'}</code>"
         )
         return text, subtitle_menu_keyboard(job_id, settings, media)
-        
+
     if view == "watermark":
         wm = settings.get("watermark") or {}
         text = (
