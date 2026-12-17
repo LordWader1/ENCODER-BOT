@@ -207,7 +207,7 @@ async def download_direct_url(
                             f"Download aborted: size exceeded {max_bytes / (1024 * 1024):.0f} MB limit."
                         )
                     fh.write(chunk)
-                    if reporter:
+                    if reporter and reporter.should_update():
                         text = format_transfer_progress(
                             "🌐 DOWNLOADING DIRECT URL",
                             safe_name,
