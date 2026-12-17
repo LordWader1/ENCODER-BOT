@@ -15,8 +15,10 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from database import db
 from handlers.state import (
     INSPECT_CANCEL_EVENTS,
+    cleanup_cancelled_configuring_job,
     create_configuring_job,
     get_awaiting_input,
+    pop_configuring_session,
     render_encoding_view,
 )
 from services.cleanup import check_system_resources, cleanup_job_workspace, get_job_workspace
@@ -176,9 +178,10 @@ async def initiate_telegram_media_flow(
                 source_key=source_key,
             )
             if ok:
+                pop_configuring_session(job_id)
                 await status_msg.edit_text(f"🚀 Auto-encode queued (<code>{job_id}</code>): {msg_txt}")
             else:
-                cleanup_job_workspace(job_id)
+                await cleanup_cancelled_configuring_job(job_id)
                 await status_msg.edit_text(msg_txt)
             return
 
