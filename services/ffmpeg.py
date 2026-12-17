@@ -12,6 +12,7 @@ import os
 import shutil
 from typing import Any, Dict, List, Optional, Tuple
 
+from services.cleanup import get_memory_profile
 from services.ffprobe import MediaInfo
 from utils.logger import logger
 from utils.validators import validate_custom_ffmpeg_params, validate_custom_resolution
@@ -384,12 +385,47 @@ def resolve_selected_subtitle(media: MediaInfo, settings: Dict[str, Any]) -> Opt
     return None
 
 
+def _append_low_memory_flags(
+    cmd: List[str],
+    v_codec: str,
+    extra_tokens: List[str] | None = None,
+    apply_codec_mem_params: bool = True,
+) -> None:
+    """
+    Caps FFmpeg thread pools, filter threads, and encoder lookahead buffers on low-RAM
+    containers (e.g. Heroku 512MB/1024MB dynos) to prevent R14/R15 memory crashes.
+    """
+    mem = get_memory_profile()
+    tokens = set(extra_tokens or [])
+
+    if "-threads" not in tokens and "-threads" not in cmd:
+        cmd.extend(["-threads", str(mem.recommended_threads)])
+    if "-filter_threads" not in tokens and "-filter_threads" not in cmd:
+        cmd.extend(["-filter_threads", "1", "-filter_complex_threads", "1"])
+
+    if not apply_codec_mem_params or not mem.is_low_memory:
+        return
+
+    if v_codec == "libsvtav1" and "-svtav1-params" not in tokens:
+        lp = 1 if mem.is_strict_low_memory else 2
+        la = 4 if mem.is_strict_low_memory else 8
+        cmd.extend(["-svtav1-params", f"lp={lp}:lookahead={la}"])
+    elif v_codec == "libx265" and "-x265-params" not in tokens:
+        if mem.is_strict_low_memory:
+            cmd.extend(["-x265-params", "pools=1:frame-threads=1:rc-lookahead=10"])
+        else:
+            cmd.extend(["-x265-params", "pools=2:frame-threads=2:rc-lookahead=15"])
+    elif v_codec == "libx264" and "-rc-lookahead" not in tokens:
+        cmd.extend(["-rc-lookahead", "15"])
+
+
 def build_ffmpeg_command(
     input_path: str,
     output_path: str,
     media: MediaInfo,
     settings: Dict[str, Any],
     hw_encoder: Optional[str] = None,
+    apply_codec_mem_params: bool = True,
 ) -> List[str]:
     """
     Constructs a full, validated FFmpeg command argument list.
@@ -650,12 +686,22 @@ def build_ffmpeg_command(
 
     # Safe custom parameters
     raw_custom = str(settings.get("custom_params") or "").strip()
+    extra_tokens: List[str] = []
     if raw_custom:
         ok, extra_tokens, err = validate_custom_ffmpeg_params(raw_custom)
         if ok and extra_tokens:
             cmd.extend(extra_tokens)
         else:
+            extra_tokens = []
             logger.warning("Ignoring unsafe custom FFmpeg params: %s", err)
+
+    if not hw_encoder:
+        _append_low_memory_flags(
+            cmd,
+            v_codec,
+            extra_tokens=extra_tokens,
+            apply_codec_mem_params=apply_codec_mem_params,
+        )
 
     # Metadata handling
     if settings.get("remove_metadata"):
@@ -765,6 +811,7 @@ def build_merge_reencode_command(
     medias: List[MediaInfo],
     output_path: str,
     settings: Dict[str, Any],
+    apply_codec_mem_params: bool = True,
 ) -> List[str]:
     """
     Safe re-encoding video merge command normalizing resolution, pixel format, SAR,
@@ -833,6 +880,12 @@ def build_merge_reencode_command(
         cmd.extend(["-speed", AV1_AOM_CPU_USED_MAP.get(preset, "4"), "-qp", str(min(255, crf * 4))])
     else:
         cmd.extend(["-preset", preset if preset in VIDEO_PRESETS else "medium", "-crf", str(crf)])
+
+    _append_low_memory_flags(
+        cmd,
+        v_codec,
+        apply_codec_mem_params=apply_codec_mem_params,
+    )
 
     out_fmt = str(settings.get("output_format", "mp4")).lower()
     if out_fmt == "mp4":
