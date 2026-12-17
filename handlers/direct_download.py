@@ -11,7 +11,13 @@ from pyrogram.enums import ChatType
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from database import db
-from handlers.state import INSPECT_CANCEL_EVENTS, create_configuring_job, render_encoding_view
+from handlers.state import (
+    INSPECT_CANCEL_EVENTS,
+    cleanup_cancelled_configuring_job,
+    create_configuring_job,
+    pop_configuring_session,
+    render_encoding_view,
+)
 from services.cleanup import check_system_resources, cleanup_job_workspace, get_job_workspace
 from services.downloader import DownloadCancelledError, DownloadSizeExceededError, download_direct_url
 from services.ffprobe import probe_media
@@ -151,9 +157,10 @@ def register_direct_download_handlers(app: Client) -> None:
                     source_key=source_key,
                 )
                 if ok:
+                    pop_configuring_session(job_id)
                     await status_msg.edit_text(f"🚀 Auto-encode queued (<code>{job_id}</code>): {msg_txt}")
                 else:
-                    cleanup_job_workspace(job_id)
+                    await cleanup_cancelled_configuring_job(job_id)
                     await status_msg.edit_text(msg_txt)
                 return
 
