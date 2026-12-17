@@ -7,6 +7,7 @@ from __future__ import annotations
 from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery
 
+from config import config
 from database import db
 from handlers.state import set_awaiting_input
 from keyboards.admin import admin_encoding_keyboard
@@ -20,8 +21,8 @@ def format_admin_encoding_text(s: dict) -> str:
         f"Format: <code>{s.get('default_format', 'mp4')}</code>\n"
         f"• Default CRF: <code>{s.get('default_crf', 23)}</code> | "
         f"Preset: <code>{s.get('default_preset', 'medium')}</code>\n"
-        f"• Max FFmpeg Processes: <code>{s.get('max_ffmpeg_processes', 2)}</code> | "
-        f"Max Concurrent Jobs: <code>{s.get('concurrent_job_limit', 2)}</code>\n"
+        f"• Max FFmpeg Processes: <code>{s.get('max_ffmpeg_processes', config.MAX_FFMPEG_PROCESSES)}</code> | "
+        f"Max Concurrent Jobs: <code>{s.get('concurrent_job_limit', config.MAX_CONCURRENT_JOBS)}</code>\n"
         f"• Max Encoding Duration: <code>{s.get('max_encoding_duration', 7200)}s</code>\n"
         f"• HW Acceleration: <code>{'ON' if s.get('hw_accel_enabled', True) else 'OFF'}</code> | "
         f"Auto Cleanup: <code>{'ON' if s.get('auto_cleanup', True) else 'OFF'}</code>\n"
