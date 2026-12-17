@@ -41,6 +41,22 @@ def _safe_int(val: Any, default: int = 0) -> int:
         return default
 
 
+def _is_codec_param_option_error(err_text: str) -> bool:
+    """Returns True only when FFmpeg rejected low-memory codec flags due to build incompatibility."""
+    low = (err_text or "").lower()
+    return any(
+        needle in low
+        for needle in (
+            "unrecognized option",
+            "option not found",
+            "error setting option",
+            "unknown option",
+            "invalid argument",
+            "could not set",
+        )
+    )
+
+
 async def _run_ffmpeg_once(
     cmd: list[str],
     media: MediaInfo,
@@ -222,6 +238,23 @@ async def run_encode_job(
         cancel_event,
         max_dur,
     )
+    if rc != 0 and ("-svtav1-params" in sw_cmd or "-x265-params" in sw_cmd) and _is_codec_param_option_error(err):
+        logger.warning("Job %s retrying %s without low-memory codec params: %s", job_id, sw_codec, err[-200:])
+        if os.path.exists(output_path):
+            os.remove(output_path)
+        sw_cmd = build_ffmpeg_command(
+            input_path, output_path, media, sw_settings, hw_encoder=None, apply_codec_mem_params=False
+        )
+        rc, err = await _run_ffmpeg_once(
+            sw_cmd,
+            media,
+            job_id,
+            sw_codec,
+            preset,
+            reporter,
+            cancel_event,
+            max_dur,
+        )
     if rc != 0:
         raise RuntimeError(f"FFmpeg exited with code {rc}: {err[-400:]}")
     if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
@@ -325,6 +358,22 @@ async def run_merge_job(
         cancel_event,
         max_dur,
     )
+    if rc != 0 and ("-svtav1-params" in cmd or "-x265-params" in cmd) and _is_codec_param_option_error(err):
+        if os.path.exists(output_path):
+            os.remove(output_path)
+        cmd = build_merge_reencode_command(
+            input_paths, medias, output_path, reenc_settings, apply_codec_mem_params=False
+        )
+        rc, err = await _run_ffmpeg_once(
+            cmd,
+            summary_media,
+            job_id,
+            f"{v_codec} (merge)",
+            reenc_settings.get("preset", "medium"),
+            reporter,
+            cancel_event,
+            max_dur,
+        )
     if rc != 0:
         raise RuntimeError(f"FFmpeg merge exited with code {rc}: {err[-400:]}")
     if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
