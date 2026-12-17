@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from config import config
 from keyboards.admin import (
     admin_broadcast_keyboard,
     admin_encoding_keyboard,
@@ -31,8 +32,10 @@ from keyboards.encoding import (
 from keyboards.groups import group_settings_keyboard, unauthorize_confirm_keyboard
 from keyboards.main import help_keyboard, start_keyboard
 from keyboards.settings import user_settings_keyboard
+from services.cleanup import get_memory_profile, trim_process_memory
 from services.encoder import _safe_int
 from services.ffmpeg import (
+    _append_low_memory_flags,
     build_ffmpeg_command,
     build_merge_concat_demuxer_command,
     build_merge_reencode_command,
@@ -280,3 +283,118 @@ def test_all_callback_data_under_64_bytes():
                     assert len(btn.callback_data.encode("utf-8")) <= 64, (
                         f"Callback too long: {btn.callback_data}"
                     )
+
+
+def test_memory_profile_and_trim(monkeypatch):
+    from dataclasses import replace
+    import services.cleanup as cleanup_mod
+
+    monkeypatch.setenv("DYNO", "worker.1")
+    monkeypatch.setattr(cleanup_mod, "config", replace(config, LOW_MEMORY_MODE="auto", FFMPEG_THREADS=0))
+    monkeypatch.setattr(cleanup_mod, "_read_cgroup_memory_limit_mb", lambda: 1024.0)
+
+    prof = get_memory_profile()
+    assert prof.total_ram_mb == 1024.0
+    assert prof.is_low_memory is True
+    assert prof.is_strict_low_memory is True
+    assert prof.recommended_max_ffmpeg == 1
+    assert prof.recommended_threads == 1
+
+    monkeypatch.setattr(cleanup_mod, "config", replace(config, LOW_MEMORY_MODE="false", FFMPEG_THREADS=0))
+    prof_off = get_memory_profile()
+    assert prof_off.is_low_memory is False
+    assert prof_off.is_strict_low_memory is False
+
+    # trim_process_memory must execute safely on both Windows and Linux
+    trim_process_memory()
+
+
+def test_low_memory_ffmpeg_flags(monkeypatch):
+    from dataclasses import replace
+    import services.cleanup as cleanup_mod
+
+    monkeypatch.setenv("DYNO", "worker.1")
+    monkeypatch.setattr(cleanup_mod, "config", replace(config, LOW_MEMORY_MODE="true", FFMPEG_THREADS=0))
+    monkeypatch.setattr(cleanup_mod, "_read_cgroup_memory_limit_mb", lambda: 1024.0)
+
+    media = _sample_media()
+
+    # libsvtav1 low-memory flags
+    s_av1 = default_encoding_settings()
+    s_av1["video_codec"] = "libsvtav1"
+    cmd_av1 = build_ffmpeg_command("/tmp/in.mkv", "/tmp/out.mp4", media, s_av1)
+    assert "-threads" in cmd_av1 and cmd_av1[cmd_av1.index("-threads") + 1] == "1"
+    assert "-filter_threads" in cmd_av1 and cmd_av1[cmd_av1.index("-filter_threads") + 1] == "1"
+    assert "-svtav1-params" in cmd_av1
+    assert cmd_av1[cmd_av1.index("-svtav1-params") + 1] == "lp=1:lookahead=4"
+
+    # Fallback when apply_codec_mem_params=False
+    cmd_av1_fb = build_ffmpeg_command(
+        "/tmp/in.mkv", "/tmp/out.mp4", media, s_av1, apply_codec_mem_params=False
+    )
+    assert "-svtav1-params" not in cmd_av1_fb
+    assert "-threads" in cmd_av1_fb
+
+    # libx265 low-memory flags
+    s_x265 = default_encoding_settings()
+    s_x265["video_codec"] = "libx265"
+    cmd_x265 = build_ffmpeg_command("/tmp/in.mkv", "/tmp/out.mp4", media, s_x265)
+    assert "-x265-params" in cmd_x265
+    assert cmd_x265[cmd_x265.index("-x265-params") + 1] == "pools=1:frame-threads=1:rc-lookahead=10"
+
+    # libx264 low-memory flags
+    s_x264 = default_encoding_settings()
+    s_x264["video_codec"] = "libx264"
+    cmd_x264 = build_ffmpeg_command("/tmp/in.mkv", "/tmp/out.mp4", media, s_x264)
+    assert "-rc-lookahead" in cmd_x264
+    assert cmd_x264[cmd_x264.index("-rc-lookahead") + 1] == "15"
+
+    # Merge re-encode respects low-memory flags
+    cmd_merge = build_merge_reencode_command(
+        ["/tmp/a.mp4", "/tmp/b.mp4"], [media, media], "/tmp/merged.mp4", s_av1
+    )
+    assert "-svtav1-params" in cmd_merge
+    assert cmd_merge[cmd_merge.index("-svtav1-params") + 1] == "lp=1:lookahead=4"
+
+    # Direct helper respects apply_codec_mem_params toggle
+    sample_cmd: list[str] = []
+    _append_low_memory_flags(sample_cmd, "libsvtav1", apply_codec_mem_params=True)
+    assert "lp=1:lookahead=4" in sample_cmd
+
+
+def test_cleanup_stale_preserves_session_files_and_cgroup_metrics(tmp_path, monkeypatch):
+    import os
+    import time
+    from dataclasses import replace
+    import services.cleanup as cleanup_mod
+    from services.encoder import _is_codec_param_option_error
+
+    monkeypatch.setattr(cleanup_mod, "config", replace(config, TEMP_DIR=str(tmp_path)))
+
+    session_file = tmp_path / "video_encoder_bot.session"
+    session_file.write_text("sqlite-session", encoding="utf-8")
+    stale_job_dir = tmp_path / "job_deadbeef01"
+    stale_job_dir.mkdir()
+    fresh_job_dir = tmp_path / "job_fresh00001"
+    fresh_job_dir.mkdir()
+
+    old_ts = time.time() - (3600 * 10)
+    os.utime(session_file, (old_ts, old_ts))
+    os.utime(stale_job_dir, (old_ts, old_ts))
+
+    removed = cleanup_mod.cleanup_stale_temp_dirs(max_age_seconds=3600 * 6)
+    assert removed == 1
+    assert session_file.exists(), "Pyrofork session file must never be removed by temp dir cleanup"
+    assert not stale_job_dir.exists()
+    assert fresh_job_dir.exists()
+
+    monkeypatch.setattr(cleanup_mod, "_read_cgroup_memory_limit_mb", lambda: 1024.0)
+    monkeypatch.setattr(cleanup_mod, "_read_cgroup_memory_usage_mb", lambda: 512.0)
+    metrics = cleanup_mod.get_system_metrics()
+    assert metrics["ram_total_mb"] == 1024.0
+    assert metrics["ram_used_mb"] == 512.0
+    assert metrics["ram_percent"] == pytest.approx(50.0)
+
+    assert _is_codec_param_option_error("Unrecognized option 'svtav1-params'.") is True
+    assert _is_codec_param_option_error("Killed") is False
+    assert _is_codec_param_option_error("") is False
