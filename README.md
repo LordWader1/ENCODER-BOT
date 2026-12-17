@@ -230,7 +230,7 @@ python bot.py
 > [!IMPORTANT]
 > **MTProto File Limits & Heroku Dyno Specs:**
 > - **File Size Ceiling:** Pyrofork uses MTProto, supporting transfers up to ~2,000 MiB (~2 GB). The default `1800` MB limit stays safely under this cap.
-> - **Dyno RAM & Storage:** Heroku Eco/Basic dynos have **512 MB RAM** and ephemeral `/tmp` storage. All persistent state lives in **MongoDB**, and temp files auto-clean after each job. For files >1 GB, prefer a VPS, Docker host, or Heroku Performance dynos.
+> - **Dyno RAM & Low-Memory Mode:** Heroku Eco/Basic dynos have **512 MB RAM** and Standard-2X dynos have **1,024 MB RAM** with ephemeral `/tmp` storage. When `LOW_MEMORY_MODE=auto` (default), the bot automatically reads container cgroup memory limits, caps concurrent FFmpeg jobs (`1` on <=1.5 GB dynos), limits SVT-AV1/x265/x264 lookahead & thread pools (`-threads 1`, `lp=1:lookahead=4`), bounds Pyrofork/MongoDB caches, and trims freed arenas (`MALLOC_ARENA_MAX=2` + `malloc_trim`). For heavy 4K/multi-worker workloads, prefer a VPS or higher-RAM dyno.
 
 ### Option A: One-Click Deploy to Heroku
 Click the button below to deploy directly using `app.json` (remember to enable the `worker` dyno in the **Resources** tab after deployment):
@@ -332,7 +332,8 @@ See [`.env.example`](.env.example) for the complete template.
 | `PREMIUM_MAX_FILE_SIZE_MB`, `PREMIUM_DAILY_FILE_LIMIT`, `PREMIUM_MAX_CONCURRENT_JOBS`, `PREMIUM_MAX_BATCH_SIZE` | Initial Premium tier defaults (`0` = unlimited daily) | `1800`, `0`, `2`, `10` |
 | `GROUP_MODE_ENABLED`, `GROUP_AUTH_REQUIRED`, `GROUP_DELIVERY_MODE`, `GROUP_MAX_CONCURRENT_JOBS` | Group mode & delivery defaults | `True`, `True`, `ask`, `2` |
 | `PM_MODE_ENABLED`, `INLINE_MODE_ENABLED` | Initial Bot PM task & Inline mode availability | `True`, `True` |
-| `MAX_CONCURRENT_JOBS`, `MAX_FFMPEG_PROCESSES`, `MAX_ENCODING_DURATION` | Global worker & FFmpeg concurrency limits | `2`, `2`, `7200` |
+| `MAX_CONCURRENT_JOBS`, `MAX_FFMPEG_PROCESSES`, `MAX_ENCODING_DURATION` | Global worker & FFmpeg concurrency limits | `1`, `1`, `7200` |
+| `LOW_MEMORY_MODE`, `FFMPEG_THREADS`, `BOT_WORKERS` | Cgroup-aware low-RAM encoder/worker caps (`0` = auto threads) | `auto`, `0`, `4` |
 | `MAINTENANCE_MODE` | Start bot in maintenance mode | `False` |
 
 ---
@@ -351,6 +352,7 @@ pytest -v
 | Issue | Resolution |
 |---|---|
 | **FFmpeg not found** | Ensure the FFmpeg buildpack is listed **before** `heroku/python` (`heroku buildpacks`), or deploy via `Dockerfile`. |
+| **Heroku `Error R14` (Memory quota exceeded)** | Keep `LOW_MEMORY_MODE=auto`, `MAX_CONCURRENT_JOBS=1`, `MAX_FFMPEG_PROCESSES=1`, and `MALLOC_ARENA_MAX=2` set; lower resolution (e.g., 720p) or switch codec (`H.264`/`H.265`) for very large 1080p+ inputs on 512 MB–1 GB dynos. |
 | **Bot silent in group** | Verify the group is authorized with `/authorize` and inspect permissions with `/groupinfo`. |
 | **Private delivery fails in groups** | Telegram blocks bots from DMing users who haven't started them first—have users tap the **Start Bot Privately** link. |
 | **MongoDB connection timeout** | Whitelist `0.0.0.0/0` in MongoDB Atlas Network Access for Heroku's dynamic IPs. |
