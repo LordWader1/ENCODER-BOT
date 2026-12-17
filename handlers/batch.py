@@ -30,9 +30,10 @@ from utils.validators import validate_url_ssrf
 
 # Active batch collection drafts keyed by batch_id
 BATCH_DRAFTS: Dict[str, Dict[str, Any]] = {}
+_MAX_BATCH_DRAFTS = 200
 
 
-def evict_expired_batch_drafts(max_age_seconds: int = 2700) -> int:
+def evict_expired_batch_drafts(max_age_seconds: int = 1200) -> int:
     now = time.monotonic()
     expired = [
         bid
@@ -196,6 +197,10 @@ def register_batch_handlers(app: Client) -> None:
             "created_at_mono": time.monotonic(),
             "items": [],
         }
+        if len(BATCH_DRAFTS) >= _MAX_BATCH_DRAFTS:
+            evict_expired_batch_drafts(max_age_seconds=1200)
+            while len(BATCH_DRAFTS) >= _MAX_BATCH_DRAFTS:
+                BATCH_DRAFTS.pop(next(iter(BATCH_DRAFTS)), None)
         BATCH_DRAFTS[batch_id] = draft
 
         # Support inline URLs passed right after /batch
