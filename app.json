@@ -150,7 +150,22 @@
       "required": false
     },
     "MAX_CONCURRENT_JOBS": {
-      "description": "Global concurrent worker count",
+      "description": "Global concurrent worker count (keep 1 on 512MB/1GB Heroku dynos)",
+      "value": "1",
+      "required": false
+    },
+    "MAX_FFMPEG_PROCESSES": {
+      "description": "Maximum concurrent FFmpeg processes (keep 1 on Heroku dynos)",
+      "value": "1",
+      "required": false
+    },
+    "LOW_MEMORY_MODE": {
+      "description": "Memory conservation mode for FFmpeg/SVT-AV1/x265: auto, true, or false",
+      "value": "auto",
+      "required": false
+    },
+    "MALLOC_ARENA_MAX": {
+      "description": "Limit glibc memory arenas on Linux to prevent RSS bloat",
       "value": "2",
       "required": false
     },
@@ -161,7 +176,7 @@
     },
     "BOT_WORKERS": {
       "description": "Pyrofork update worker count",
-      "value": "16",
+      "value": "4",
       "required": false
     },
     "RATE_LIMIT_PER_MIN": {
