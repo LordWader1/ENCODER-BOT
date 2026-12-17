@@ -5,7 +5,11 @@ Main application entrypoint for the Advanced Telegram Video Encoder & Compressor
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
+
+# Limit glibc heap arenas before importing native extensions / launching FFmpeg
+os.environ.setdefault("MALLOC_ARENA_MAX", "2")
 
 from pyrogram import Client, idle
 from pyrogram.enums import ParseMode
@@ -56,7 +60,9 @@ def create_bot_client() -> Client:
         bot_token=config.BOT_TOKEN,
         parse_mode=ParseMode.HTML,
         workdir=config.TEMP_DIR,
-        workers=max(8, config.BOT_WORKERS),
+        workers=max(2, config.BOT_WORKERS),
+        max_message_cache_size=250,
+        max_business_user_connection_cache_size=100,
     )
 
 
