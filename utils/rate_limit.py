@@ -14,7 +14,7 @@ from config import config
 class SlidingWindowRateLimiter:
     """Limits per-user command bursts while pruning inactive buckets to keep RAM bounded."""
 
-    def __init__(self, max_per_minute: int | None = None, max_tracked_users: int = 50000) -> None:
+    def __init__(self, max_per_minute: int | None = None, max_tracked_users: int = 5000) -> None:
         self.max_per_minute = max_per_minute if max_per_minute is not None else max(5, config.RATE_LIMIT_PER_MIN)
         self.max_tracked_users = max_tracked_users
         self._hits: Dict[int, Deque[float]] = {}
