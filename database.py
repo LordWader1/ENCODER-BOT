@@ -116,6 +116,10 @@ def utcnow() -> datetime:
 class Database:
     """Async MongoDB wrapper providing atomic quota, user, group, job, and admin operations."""
 
+    _USER_TOUCH_CACHE_MAX = 1000
+    _ADMIN_CACHE_MAX = 200
+    _GROUP_CACHE_MAX = 300
+
     def __init__(self, uri: str | None = None, db_name: str | None = None) -> None:
         self.uri = uri or config.MONGO_URI
         self.db_name = db_name or config.DATABASE_NAME
@@ -127,13 +131,22 @@ class Database:
         self._group_cache: Dict[int, tuple[float, Optional[Dict[str, Any]]]] = {}
         self._user_touch_cache: Dict[int, tuple[float, Dict[str, Any]]] = {}
 
+    @staticmethod
+    def _cache_set(cache: Dict[int, Any], key: int, value: Any, max_size: int) -> None:
+        if key in cache:
+            cache.pop(key, None)
+        cache[key] = value
+        while len(cache) > max_size:
+            cache.pop(next(iter(cache)), None)
+
     async def connect(self) -> None:
         self.client = AsyncIOMotorClient(
             self.uri,
             serverSelectionTimeoutMS=10000,
             connectTimeoutMS=10000,
-            maxPoolSize=100,
-            minPoolSize=5,
+            maxPoolSize=15,
+            minPoolSize=1,
+            maxIdleTimeMS=60000,
             retryWrites=True,
             tz_aware=True,
         )
@@ -141,7 +154,7 @@ class Database:
         await self.client.admin.command("ping")
         await self._create_indexes()
         await self._seed_defaults()
-        logger.info("Connected to MongoDB database '%s' (pool=5..100).", self.db_name)
+        logger.info("Connected to MongoDB database '%s' (pool=1..15).", self.db_name)
 
     async def close(self) -> None:
         if self.client:
@@ -362,9 +375,6 @@ class Database:
             if (doc.get("username") or "") == (username or "") and (doc.get("first_name") or "User") == (first_name or "User"):
                 return await self._check_premium_expiry(copy.deepcopy(doc))
 
-        if len(self._user_touch_cache) > 20000:
-            self._user_touch_cache.clear()
-
         now = utcnow()
         doc = await self.db.users.find_one_and_update(
             {"user_id": user_id},
@@ -393,7 +403,7 @@ class Database:
             return_document=ReturnDocument.AFTER,
         )
         doc = await self._check_premium_expiry(doc)
-        self._user_touch_cache[user_id] = (now_m, copy.deepcopy(doc))
+        self._cache_set(self._user_touch_cache, user_id, (now_m, copy.deepcopy(doc)), self._USER_TOUCH_CACHE_MAX)
         return doc
 
     async def get_user(self, user_id: int) -> Optional[Dict[str, Any]]:
@@ -535,10 +545,8 @@ class Database:
         cached = self._admin_cache.get(user_id)
         if cached and (now_m - cached[0]) < self._cache_ttl:
             return copy.deepcopy(cached[1])
-        if len(self._admin_cache) > 5000:
-            self._admin_cache.clear()
         doc = await self.db.admins.find_one({"user_id": user_id})
-        self._admin_cache[user_id] = (now_m, copy.deepcopy(doc))
+        self._cache_set(self._admin_cache, user_id, (now_m, copy.deepcopy(doc)), self._ADMIN_CACHE_MAX)
         return doc
 
     async def list_admins(self) -> List[Dict[str, Any]]:
@@ -565,7 +573,7 @@ class Database:
             upsert=True,
             return_document=ReturnDocument.AFTER,
         )
-        self._admin_cache[user_id] = (time.monotonic(), copy.deepcopy(doc))
+        self._cache_set(self._admin_cache, user_id, (time.monotonic(), copy.deepcopy(doc)), self._ADMIN_CACHE_MAX)
         return doc
 
     async def remove_admin(self, user_id: int) -> bool:
@@ -585,7 +593,7 @@ class Database:
             {"$set": {"permissions": permissions}},
             return_document=ReturnDocument.AFTER,
         )
-        self._admin_cache[user_id] = (time.monotonic(), copy.deepcopy(doc))
+        self._cache_set(self._admin_cache, user_id, (time.monotonic(), copy.deepcopy(doc)), self._ADMIN_CACHE_MAX)
         return doc
 
     # ------------------------------------------------------------------
@@ -597,10 +605,8 @@ class Database:
         cached = self._group_cache.get(group_id)
         if cached and (now_m - cached[0]) < self._cache_ttl:
             return copy.deepcopy(cached[1])
-        if len(self._group_cache) > 10000:
-            self._group_cache.clear()
         doc = await self.db.groups.find_one({"group_id": group_id})
-        self._group_cache[group_id] = (now_m, copy.deepcopy(doc))
+        self._cache_set(self._group_cache, group_id, (now_m, copy.deepcopy(doc)), self._GROUP_CACHE_MAX)
         return doc
 
     async def authorize_group(
@@ -625,7 +631,7 @@ class Database:
             upsert=True,
             return_document=ReturnDocument.AFTER,
         )
-        self._group_cache[group_id] = (time.monotonic(), copy.deepcopy(doc))
+        self._cache_set(self._group_cache, group_id, (time.monotonic(), copy.deepcopy(doc)), self._GROUP_CACHE_MAX)
         return doc
 
     async def unauthorize_group(self, group_id: int) -> Optional[Dict[str, Any]]:
@@ -635,7 +641,7 @@ class Database:
             {"$set": {"authorized": False}},
             return_document=ReturnDocument.AFTER,
         )
-        self._group_cache[group_id] = (time.monotonic(), copy.deepcopy(doc))
+        self._cache_set(self._group_cache, group_id, (time.monotonic(), copy.deepcopy(doc)), self._GROUP_CACHE_MAX)
         return doc
 
     async def update_group_settings(self, group_id: int, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -646,7 +652,7 @@ class Database:
             {"$set": set_doc},
             return_document=ReturnDocument.AFTER,
         )
-        self._group_cache[group_id] = (time.monotonic(), copy.deepcopy(doc))
+        self._cache_set(self._group_cache, group_id, (time.monotonic(), copy.deepcopy(doc)), self._GROUP_CACHE_MAX)
         return doc
 
     async def list_authorized_groups(self, skip: int = 0, limit: int = 20) -> List[Dict[str, Any]]:
