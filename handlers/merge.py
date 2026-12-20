@@ -17,7 +17,13 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 from database import db
 from handlers.download import extract_media_descriptor
 from handlers.state import clamp_settings_to_limits, clear_awaiting_input, set_awaiting_input
-from services.ffmpeg import default_encoding_settings
+from services.ffmpeg import (
+    AV1_CODECS,
+    DEFAULT_AV1_CRF,
+    DEFAULT_AV1_PRESET,
+    default_encoding_settings,
+    normalize_video_codec,
+)
 from services.group_auth import check_group_access
 from services.queue import generate_job_id, queue_manager
 from services.quota import get_remaining_daily_quota
@@ -371,6 +377,11 @@ def register_merge_handlers(app: Client) -> None:
             enc_settings["merge_mode"] = draft["merge_mode"]
             enc_settings["output_format"] = draft["output_format"]
             enc_settings["video_codec"] = draft["video_codec"]
+            if normalize_video_codec(draft["video_codec"]) in AV1_CODECS:
+                if int(enc_settings.get("crf", 23)) <= 30:
+                    enc_settings["crf"] = DEFAULT_AV1_CRF
+                if normalize_video_codec(draft["video_codec"]) == "libsvtav1" and str(enc_settings.get("preset", "medium")) == "medium":
+                    enc_settings["preset"] = DEFAULT_AV1_PRESET
 
             delivery_mode = "chat"
             if group_doc:
