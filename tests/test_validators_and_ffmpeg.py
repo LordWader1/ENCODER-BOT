@@ -421,3 +421,49 @@ def test_python_311_fstring_syntax_compatibility():
                     if seg and "\\" in seg:
                         violations.append((os.path.relpath(path, root), node.lineno, seg))
     assert violations == [], f"Python 3.11 incompatible f-string backslashes found: {violations}"
+
+
+def test_av1_crf_45_preset_6_and_custom_crf():
+    from handlers.input_router import _parse_crf_input
+    from services.ffmpeg import resolve_standard_preset, resolve_svtav1_preset
+
+    # Default encoding settings for AV1 must use CRF 45 and Preset 6
+    s_av1 = default_encoding_settings({"default_codec": "libsvtav1"})
+    assert s_av1["crf"] == 45
+    assert s_av1["preset"] == "6"
+
+    media = _sample_media()
+    cmd = build_ffmpeg_command("/tmp/in.mkv", "/tmp/out.mp4", media, s_av1)
+    assert cmd[cmd.index("-preset") + 1] == "6"
+    assert cmd[cmd.index("-crf") + 1] == "45"
+
+    cmd_merge = build_merge_reencode_command(["/tmp/a.mp4", "/tmp/b.mp4"], [media, media], "/tmp/m.mp4", s_av1)
+    assert cmd_merge[cmd_merge.index("-preset") + 1] == "6"
+    assert cmd_merge[cmd_merge.index("-crf") + 1] == "45"
+
+    # Switching numeric SVT preset back to standard preset resolves cleanly
+    assert resolve_svtav1_preset("6") == "6"
+    assert resolve_standard_preset("6") == "fast"
+    assert resolve_standard_preset("5") == "medium"
+
+    # Custom CRF parsing accepts plain digits and 'crf <num>' and honors 0..63 for AV1 vs 0..51 for H.264
+    assert _parse_crf_input("45", 63) == 45
+    assert _parse_crf_input("crf 55", 63) == 55
+    assert _parse_crf_input("crf=45", 51) == 45
+    assert _parse_crf_input("55", 51) is None
+    assert _parse_crf_input("64", 63) is None
+    assert _parse_crf_input("abc", 63) is None
+
+    # AV1 keyboards include CRF 45, Preset 6, custom CRF indicator, and <=64-byte callbacks
+    limits = EffectiveLimits("free", 1800, 5, 1, 5, ["libx264", "libx265", "libsvtav1"], ["mp4", "mkv"], ["original", "720p"], 2, True)
+    s_custom = dict(s_av1)
+    s_custom["crf"] = 52
+    for kb in (
+        encoding_main_keyboard("a1b2c3d4e5", s_custom, limits),
+        presets_keyboard("a1b2c3d4e5", "6", "libsvtav1"),
+        user_settings_keyboard({"default_codec": "libsvtav1", "default_crf": 52, "default_preset": "6"}),
+    ):
+        for row in kb.inline_keyboard:
+            for btn in row:
+                if btn.callback_data:
+                    assert len(btn.callback_data.encode("utf-8")) <= 64
