@@ -8,16 +8,24 @@ from typing import Any, Dict
 
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from services.ffmpeg import (
+    AV1_CODECS,
+    normalize_video_codec,
+    resolve_standard_preset,
+    resolve_svtav1_preset,
+)
+
 
 def _mark(label: str, active: bool) -> str:
     return f"✓ {label}" if active else label
 
 
 def user_settings_keyboard(us: Dict[str, Any]) -> InlineKeyboardMarkup:
-    codec = us.get("default_codec", "libx264")
+    codec = normalize_video_codec(us.get("default_codec", "libx264"))
+    is_av1 = codec in AV1_CODECS
     fmt = us.get("default_format", "mp4")
-    crf = int(us.get("default_crf", 23))
-    preset = us.get("default_preset", "medium")
+    crf = int(us.get("default_crf", 45 if is_av1 else 23))
+    preset = str(us.get("default_preset", "6" if codec == "libsvtav1" else "medium"))
     res = us.get("default_resolution", "original")
     acodec = us.get("default_audio_codec", "aac")
     force_sub = bool(us.get("force_subtitle", False))
@@ -39,16 +47,55 @@ def user_settings_keyboard(us: Dict[str, Any]) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(_mark("AVI", fmt == "avi"), callback_data="uset:fmt:avi"),
             ],
             [
-                InlineKeyboardButton(_mark("CRF 18", crf == 18), callback_data="uset:crf:18"),
-                InlineKeyboardButton(_mark("CRF 23", crf == 23), callback_data="uset:crf:23"),
-                InlineKeyboardButton(_mark("CRF 28", crf == 28), callback_data="uset:crf:28"),
-                InlineKeyboardButton("Custom CRF", callback_data="uset:ask:crf"),
+                *(
+                    [
+                        InlineKeyboardButton(_mark(f"CRF {c}", crf == c), callback_data=f"uset:crf:{c}")
+                        for c in (35, 45, 50)
+                    ]
+                    if is_av1
+                    else [
+                        InlineKeyboardButton(_mark(f"CRF {c}", crf == c), callback_data=f"uset:crf:{c}")
+                        for c in (18, 23, 28)
+                    ]
+                ),
+                InlineKeyboardButton(
+                    f"✓ Custom ({crf})"
+                    if crf not in ({35, 45, 50} if is_av1 else {18, 23, 28})
+                    else "Custom CRF",
+                    callback_data="uset:ask:crf",
+                ),
             ],
-            [
-                InlineKeyboardButton(_mark("Fast", preset == "fast"), callback_data="uset:pre:fast"),
-                InlineKeyboardButton(_mark("Medium", preset == "medium"), callback_data="uset:pre:medium"),
-                InlineKeyboardButton(_mark("Slow", preset == "slow"), callback_data="uset:pre:slow"),
-            ],
+            (
+                [
+                    InlineKeyboardButton(
+                        _mark("Preset 4", resolve_svtav1_preset(preset) == "4"),
+                        callback_data="uset:pre:4",
+                    ),
+                    InlineKeyboardButton(
+                        _mark("Preset 6", resolve_svtav1_preset(preset) == "6"),
+                        callback_data="uset:pre:6",
+                    ),
+                    InlineKeyboardButton(
+                        _mark("Preset 8", resolve_svtav1_preset(preset) == "8"),
+                        callback_data="uset:pre:8",
+                    ),
+                ]
+                if codec == "libsvtav1"
+                else [
+                    InlineKeyboardButton(
+                        _mark("Fast", resolve_standard_preset(preset) == "fast"),
+                        callback_data="uset:pre:fast",
+                    ),
+                    InlineKeyboardButton(
+                        _mark("Medium", resolve_standard_preset(preset) == "medium"),
+                        callback_data="uset:pre:medium",
+                    ),
+                    InlineKeyboardButton(
+                        _mark("Slow", resolve_standard_preset(preset) == "slow"),
+                        callback_data="uset:pre:slow",
+                    ),
+                ]
+            ),
             [
                 InlineKeyboardButton(_mark("Orig", res == "original"), callback_data="uset:res:original"),
                 InlineKeyboardButton(_mark("1080p", res == "1080p"), callback_data="uset:res:1080p"),
