@@ -108,6 +108,7 @@ async def _set_commands(app: Client) -> None:
         BotCommand("batch", "Batch process multiple videos/URLs"),
         BotCommand("merge", "Merge multiple videos into one file"),
         BotCommand("af", "Rearrange & select audio tracks"),
+        BotCommand("crf", "Set custom CRF value (e.g. /crf 45)"),
         BotCommand("settings", "Personal encoding preferences"),
         BotCommand("mystats", "Daily quota & membership status"),
         BotCommand("status", "Server CPU, RAM, Disk & queue status"),
