@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import uuid
 
 from pyrogram import Client, filters
@@ -24,6 +25,7 @@ from handlers.group import format_group_settings_text
 from handlers.merge import MERGE_DRAFTS, _format_merge_text, _merge_keyboard, add_item_to_merge_draft
 from handlers.settings import _format_user_settings_text
 from handlers.state import (
+    CONFIGURING_SESSIONS,
     clear_awaiting_input,
     get_awaiting_input,
     get_configuring_session,
@@ -39,7 +41,7 @@ from keyboards.admin import (
 from keyboards.groups import group_settings_keyboard
 from keyboards.settings import user_settings_keyboard
 from services.cleanup import get_job_workspace
-from services.ffmpeg import normalize_video_codec
+from services.ffmpeg import AV1_CODECS, normalize_video_codec
 from utils.validators import (
     is_supported_image_filename,
     is_supported_subtitle_filename,
@@ -49,6 +51,15 @@ from utils.validators import (
 )
 
 
+def _parse_crf_input(raw: str, max_crf: int) -> int | None:
+    cleaned = re.sub(r"^(?:-?crf\s*[:=]?\s*)", "", (raw or "").strip(), flags=re.IGNORECASE)
+    try:
+        val = int(cleaned)
+    except ValueError:
+        return None
+    return val if 0 <= val <= max_crf else None
+
+
 def register_input_router(app: Client) -> None:
     @app.on_message(filters.command("cancel_input"), group=0)
     async def cmd_cancel_input(client: Client, message: Message) -> None:
@@ -56,6 +67,69 @@ def register_input_router(app: Client) -> None:
             return
         await clear_awaiting_input(message.from_user.id, message.chat.id)
         await message.reply_text("❎ Input prompt cancelled.")
+
+    @app.on_message(filters.command("crf"), group=0)
+    async def cmd_crf(client: Client, message: Message) -> None:
+        if not message.from_user or message.from_user.is_bot:
+            return
+        args = message.text.split(maxsplit=1) if message.text else []
+        raw_val = args[1].strip() if len(args) > 1 else ""
+        if not raw_val:
+            await message.reply_text("🎚️ Usage: <code>/crf 45</code> (0–63 for AV1, 0–51 for H.264/H.265)")
+            return
+
+        uid = message.from_user.id
+        chat_id = message.chat.id
+        state = await get_awaiting_input(uid, chat_id)
+        if state and state.get("kind") == "enc" and state.get("field") == "crf":
+            job_id = state["job_id"]
+            job = await db.get_job(job_id)
+            if not job or not get_configuring_session(job_id):
+                await clear_awaiting_input(uid, chat_id)
+                await message.reply_text("⚠️ Encoding session expired.")
+                return
+            settings = copy.deepcopy(job.get("encoding_settings") or {})
+            max_crf = 63 if normalize_video_codec(settings.get("video_codec")) in AV1_CODECS else 51
+            val = _parse_crf_input(raw_val, max_crf)
+            if val is None:
+                await message.reply_text(f"❌ CRF must be an integer between 0 and {max_crf}.")
+                return
+            settings["rate_mode"] = "crf"
+            settings["crf"] = val
+            await db.update_job(job_id, {"encoding_settings": settings})
+            await clear_awaiting_input(uid, chat_id)
+            await message.reply_text(f"✅ CRF updated to <b>{val}</b>!")
+            await _refresh_job_menu(client, chat_id, state.get("msg_id"), job_id, state.get("view", "main"))
+            return
+
+        # Match active configuring session owned by user in this chat if any
+        for jid in reversed(list(CONFIGURING_SESSIONS.keys())):
+            job = await db.get_job(jid)
+            if job and job.get("user_id") == uid and job.get("chat_id") == chat_id and job.get("status") == "configuring":
+                settings = copy.deepcopy(job.get("encoding_settings") or {})
+                max_crf = 63 if normalize_video_codec(settings.get("video_codec")) in AV1_CODECS else 51
+                val = _parse_crf_input(raw_val, max_crf)
+                if val is None:
+                    await message.reply_text(f"❌ CRF must be an integer between 0 and {max_crf}.")
+                    return
+                settings["rate_mode"] = "crf"
+                settings["crf"] = val
+                await db.update_job(jid, {"encoding_settings": settings})
+                await message.reply_text(f"✅ Job <code>{jid}</code> CRF set to <b>{val}</b>!")
+                return
+
+        # Fallback: update personal default CRF
+        doc = await db.ensure_user(uid, message.from_user.username, message.from_user.first_name)
+        us = doc.get("user_settings") or {}
+        max_crf = 63 if normalize_video_codec(us.get("default_codec")) in AV1_CODECS else 51
+        val = _parse_crf_input(raw_val, max_crf)
+        if val is None:
+            await message.reply_text(f"❌ Default CRF must be an integer between 0 and {max_crf}.")
+            return
+        await db.update_user_settings(uid, {"default_crf": val})
+        if state and state.get("kind") == "uset" and state.get("field") == "crf":
+            await clear_awaiting_input(uid, chat_id)
+        await message.reply_text(f"✅ Default CRF saved as <b>{val}</b>!")
 
     @app.on_message(~filters.regex(r"^/"), group=1)
     async def route_awaited_input(client: Client, message: Message) -> None:
@@ -167,27 +241,25 @@ def register_input_router(app: Client) -> None:
         if not text:
             return
 
-        await clear_awaiting_input(message.from_user.id, message.chat.id)
-
         if kind == "enc":
             job_id = state["job_id"]
             field = state["field"]
             job = await db.get_job(job_id)
             if not job or not get_configuring_session(job_id):
+                await clear_awaiting_input(message.from_user.id, message.chat.id)
                 await message.reply_text("⚠️ Encoding session expired.")
                 return
             settings = copy.deepcopy(job.get("encoding_settings") or {})
             if field == "crf":
-                max_crf = 63 if normalize_video_codec(settings.get("video_codec")) in {"libsvtav1", "libaom-av1"} else 51
-                try:
-                    val = int(text)
-                    if not (0 <= val <= max_crf):
-                        raise ValueError()
-                    settings["rate_mode"] = "crf"
-                    settings["crf"] = val
-                except ValueError:
-                    await message.reply_text(f"❌ CRF must be an integer between 0 and {max_crf}.")
+                max_crf = 63 if normalize_video_codec(settings.get("video_codec")) in AV1_CODECS else 51
+                val = _parse_crf_input(text, max_crf)
+                if val is None:
+                    await message.reply_text(
+                        f"❌ CRF must be an integer between 0 and {max_crf} (try again or /cancel_input)."
+                    )
                     return
+                settings["rate_mode"] = "crf"
+                settings["crf"] = val
             elif field == "custom_resolution":
                 parsed = validate_custom_resolution(text)
                 if not parsed:
@@ -232,8 +304,10 @@ def register_input_router(app: Client) -> None:
                     await message.reply_text("❌ Font size must be a number.")
                     return
 
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             await db.update_job(job_id, {"encoding_settings": settings})
-            await message.reply_text("✅ Updated!")
+            confirm = f"✅ CRF updated to <b>{settings['crf']}</b>!" if field == "crf" else "✅ Updated!"
+            await message.reply_text(confirm)
             await _refresh_job_menu(client, message.chat.id, state.get("msg_id"), job_id, state.get("view", "main"))
 
         elif kind == "wm":
@@ -241,6 +315,7 @@ def register_input_router(app: Client) -> None:
             field = state["field"]
             job = await db.get_job(job_id)
             if not job or not get_configuring_session(job_id):
+                await clear_awaiting_input(message.from_user.id, message.chat.id)
                 return
             settings = copy.deepcopy(job.get("encoding_settings") or {})
             wm = dict(settings.get("watermark") or {})
@@ -275,6 +350,7 @@ def register_input_router(app: Client) -> None:
                 except Exception:
                     await message.reply_text("❌ Use format <code>start-end</code> (e.g. <code>5-30</code>).")
                     return
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             settings["watermark"] = wm
             await db.update_job(job_id, {"encoding_settings": settings})
             await message.reply_text("✅ Watermark updated!")
@@ -285,7 +361,9 @@ def register_input_router(app: Client) -> None:
             field = state["field"]
             job = await db.get_job(job_id)
             if not job or not get_configuring_session(job_id):
+                await clear_awaiting_input(message.from_user.id, message.chat.id)
                 return
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             settings = copy.deepcopy(job.get("encoding_settings") or {})
             meta = dict(settings.get("metadata") or {})
             meta[field] = "" if text.lower() == "clear" else text[:200]
@@ -298,19 +376,25 @@ def register_input_router(app: Client) -> None:
             field = state["field"]
             uid = message.from_user.id
             if field == "crf":
-                try:
-                    val = int(text)
-                    if not (0 <= val <= 51):
-                        raise ValueError()
-                    doc = await db.update_user_settings(uid, {"default_crf": val})
-                except ValueError:
-                    await message.reply_text("❌ CRF must be 0–51.")
+                user_doc = await db.get_user(uid)
+                us_cur = (user_doc or {}).get("user_settings") or {}
+                max_crf = 63 if normalize_video_codec(us_cur.get("default_codec")) in AV1_CODECS else 51
+                val = _parse_crf_input(text, max_crf)
+                if val is None:
+                    await message.reply_text(
+                        f"❌ CRF must be 0–{max_crf} (try again or /cancel_input)."
+                    )
                     return
+                await clear_awaiting_input(uid, message.chat.id)
+                doc = await db.update_user_settings(uid, {"default_crf": val})
             elif field == "abr":
+                await clear_awaiting_input(uid, message.chat.id)
                 doc = await db.update_user_settings(uid, {"audio_bitrate": text[:10]})
             elif field == "sublang":
+                await clear_awaiting_input(uid, message.chat.id)
                 doc = await db.update_user_settings(uid, {"preferred_sub_lang": text.lower()[:12]})
             else:
+                await clear_awaiting_input(uid, message.chat.id)
                 return
             await message.reply_text("✅ Setting saved!")
             try:
@@ -331,6 +415,7 @@ def register_input_router(app: Client) -> None:
             except ValueError:
                 await message.reply_text("❌ Value must be a non-negative integer.")
                 return
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             grp = await db.update_group_settings(gid, {field: val})
             await message.reply_text("✅ Group setting updated!")
             if grp:
@@ -351,6 +436,7 @@ def register_input_router(app: Client) -> None:
             except ValueError:
                 await message.reply_text("❌ Limit must be a non-negative integer.")
                 return
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             s = await db.update_admin_settings({field: val})
             await message.reply_text(f"✅ Updated <code>{field}</code> to <b>{val}</b>.")
             try:
@@ -369,6 +455,7 @@ def register_input_router(app: Client) -> None:
             except ValueError:
                 await message.reply_text("❌ Invalid User ID.")
                 return
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             doc = await db.get_user(uid)
             if not doc:
                 await message.reply_text(f"❌ User <code>{uid}</code> not found in database.")
@@ -386,6 +473,7 @@ def register_input_router(app: Client) -> None:
             except ValueError:
                 await message.reply_text("❌ Days must be an integer (0 = permanent).")
                 return
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             doc = await db.set_user_premium(uid, enabled=True, days=(None if days <= 0 else days))
             if doc:
                 usage = await db.get_daily_usage(uid)
@@ -402,6 +490,7 @@ def register_input_router(app: Client) -> None:
             except ValueError:
                 await message.reply_text("❌ Format: <code>user_id days</code>")
                 return
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             await db.ensure_user(uid)
             doc = await db.set_user_premium(uid, enabled=True, days=(None if days <= 0 else days))
             await message.reply_text(f"💎 Premium granted to <code>{uid}</code> ({'Permanent' if days <= 0 else f'{days} days'}).")
@@ -412,6 +501,7 @@ def register_input_router(app: Client) -> None:
             except ValueError:
                 await message.reply_text("❌ Invalid User ID.")
                 return
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             await db.set_user_premium(uid, enabled=False)
             await message.reply_text(f"✅ Premium removed for <code>{uid}</code>.")
 
@@ -421,6 +511,7 @@ def register_input_router(app: Client) -> None:
             except ValueError:
                 await message.reply_text("❌ Invalid Group ID.")
                 return
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             if kind == "adm_grp_askrm":
                 await db.unauthorize_group(gid)
                 await message.reply_text(f"🔴 Group <code>{gid}</code> unauthorized.")
@@ -435,6 +526,7 @@ def register_input_router(app: Client) -> None:
                 )
 
         elif kind == "adm_fsub_add":
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             segs = [x.strip() for x in text.split("|")]
             raw_cid = segs[0]
             try:
@@ -462,6 +554,7 @@ def register_input_router(app: Client) -> None:
             )
 
         elif kind == "adm_fsub_rm":
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             try:
                 cid_rm: int | str = int(text)
             except ValueError:
@@ -470,6 +563,7 @@ def register_input_router(app: Client) -> None:
             await message.reply_text("✅ Channel removed." if ok else "❌ Channel not found.")
 
         elif kind == "adm_fsub_msg":
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             s = await db.get_admin_settings()
             fcfg = dict(s.get("force_subscription_settings") or {})
             fcfg["message"] = text
@@ -487,6 +581,7 @@ def register_input_router(app: Client) -> None:
                     return
             elif field == "default_codec":
                 val = normalize_video_codec(text)
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             s = await db.update_admin_settings({field: val})
             await message.reply_text("✅ Global encoding config updated.")
             try:
@@ -506,6 +601,7 @@ def register_input_router(app: Client) -> None:
             except ValueError:
                 await message.reply_text("❌ Invalid User ID.")
                 return
+            await clear_awaiting_input(message.from_user.id, message.chat.id)
             if act == "add":
                 await db.upsert_admin(uid, state["role"], message.from_user.id)
                 await message.reply_text(f"✅ Added <code>{uid}</code> as <b>{state['role']}</b>.")
