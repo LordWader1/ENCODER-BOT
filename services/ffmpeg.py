@@ -60,6 +60,10 @@ HW_ENCODER_CANDIDATES = {
     "libsvtav1": ["av1_nvenc", "av1_qsv", "av1_vaapi"],
 }
 
+AV1_CODECS = {"libsvtav1", "libaom-av1", "librav1e"}
+DEFAULT_AV1_CRF = 45
+DEFAULT_AV1_PRESET = "6"
+
 AV1_SVT_PRESET_MAP: Dict[str, str] = {
     "ultrafast": "8",
     "superfast": "8",
@@ -71,6 +75,41 @@ AV1_SVT_PRESET_MAP: Dict[str, str] = {
     "slower": "3",
     "veryslow": "2",
 }
+
+SVT_TO_STANDARD_PRESET_MAP: Dict[str, str] = {
+    "13": "ultrafast",
+    "12": "ultrafast",
+    "11": "ultrafast",
+    "10": "ultrafast",
+    "9": "superfast",
+    "8": "veryfast",
+    "7": "faster",
+    "6": "fast",
+    "5": "medium",
+    "4": "slow",
+    "3": "slower",
+    "2": "veryslow",
+    "1": "veryslow",
+    "0": "veryslow",
+}
+
+
+def resolve_svtav1_preset(preset: Any, default: str = DEFAULT_AV1_PRESET) -> str:
+    """Resolves either numeric (0-13) or named preset strings into an SVT-AV1 preset number."""
+    raw = str(preset if preset is not None else "").strip().lower()
+    if raw.isdigit() and 0 <= int(raw) <= 13:
+        return str(int(raw))
+    return AV1_SVT_PRESET_MAP.get(raw, default)
+
+
+def resolve_standard_preset(preset: Any, default: str = "medium") -> str:
+    """Resolves named or numeric presets into a valid libx264/libx265 preset name."""
+    raw = str(preset if preset is not None else "").strip().lower()
+    if raw in VIDEO_PRESETS:
+        return raw
+    if raw in SVT_TO_STANDARD_PRESET_MAP:
+        return SVT_TO_STANDARD_PRESET_MAP[raw]
+    return default
 
 CODEC_ALIASES: Dict[str, str] = {
     "av1": "libsvtav1",
@@ -182,13 +221,19 @@ async def detect_av1_sw_encoder(force_refresh: bool = False) -> str:
 def default_encoding_settings(user_settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     us = user_settings or {}
     wm = copy.deepcopy(us.get("watermark_pref") or {})
+    v_codec = normalize_video_codec(us.get("default_codec", "libx264"))
+    is_av1 = v_codec in AV1_CODECS
+    default_crf = int(us.get("default_crf", DEFAULT_AV1_CRF if is_av1 else 23))
+    default_preset = str(
+        us.get("default_preset") or (DEFAULT_AV1_PRESET if v_codec == "libsvtav1" else "medium")
+    )
     return {
         "video_codec": us.get("default_codec", "libx264"),
         "output_format": us.get("default_format", "mp4"),
         "rate_mode": "crf",  # crf | cbr | vbr
-        "crf": int(us.get("default_crf", 23)),
+        "crf": default_crf,
         "video_bitrate": "1500k",
-        "preset": us.get("default_preset", "medium"),
+        "preset": default_preset,
         "bit_depth": 8,  # 8 | 10
         "pix_fmt": "",  # auto based on bit_depth unless overridden
         "resolution": us.get("default_resolution", "original"),
@@ -626,10 +671,9 @@ def build_ffmpeg_command(
     cmd.extend(["-pix_fmt", pix_fmt])
 
     rate_mode = settings.get("rate_mode", "crf")
-    crf = max(0, min(63 if v_codec in {"libsvtav1", "libaom-av1"} else 51, int(settings.get("crf", 23))))
-    preset = str(settings.get("preset", "medium"))
-    if preset not in VIDEO_PRESETS:
-        preset = "medium"
+    crf = max(0, min(63 if v_codec in AV1_CODECS else 51, int(settings.get("crf", DEFAULT_AV1_CRF if v_codec in AV1_CODECS else 23))))
+    raw_preset = str(settings.get("preset", DEFAULT_AV1_PRESET if v_codec == "libsvtav1" else "medium"))
+    preset = resolve_standard_preset(raw_preset)
 
     if hw_encoder:
         if "nvenc" in hw_encoder:
@@ -641,7 +685,8 @@ def build_ffmpeg_command(
         else:
             cmd.extend(["-b:v", str(settings.get("video_bitrate", "2000k"))])
     elif v_codec == "libsvtav1":
-        cmd.extend(["-preset", AV1_SVT_PRESET_MAP.get(preset, "5")])
+        svt_preset = resolve_svtav1_preset(raw_preset, default=DEFAULT_AV1_PRESET)
+        cmd.extend(["-preset", svt_preset])
         if rate_mode == "crf":
             cmd.extend(["-crf", str(crf)])
         else:
@@ -870,16 +915,17 @@ def build_merge_reencode_command(
     v_codec = normalize_video_codec(settings.get("video_codec", "libx264"))
     cmd.extend(["-c:v", v_codec])
 
-    crf = max(0, min(63 if v_codec in {"libsvtav1", "libaom-av1"} else 51, int(settings.get("crf", 23))))
-    preset = str(settings.get("preset", "medium"))
+    crf = max(0, min(63 if v_codec in AV1_CODECS else 51, int(settings.get("crf", DEFAULT_AV1_CRF if v_codec in AV1_CODECS else 23))))
+    raw_preset = str(settings.get("preset", DEFAULT_AV1_PRESET if v_codec == "libsvtav1" else "medium"))
+    std_preset = resolve_standard_preset(raw_preset)
     if v_codec == "libsvtav1":
-        cmd.extend(["-preset", AV1_SVT_PRESET_MAP.get(preset, "5"), "-crf", str(crf)])
+        cmd.extend(["-preset", resolve_svtav1_preset(raw_preset, default=DEFAULT_AV1_PRESET), "-crf", str(crf)])
     elif v_codec == "libaom-av1":
-        cmd.extend(["-cpu-used", AV1_AOM_CPU_USED_MAP.get(preset, "4"), "-crf", str(crf), "-b:v", "0"])
+        cmd.extend(["-cpu-used", AV1_AOM_CPU_USED_MAP.get(std_preset, "4"), "-crf", str(crf), "-b:v", "0"])
     elif v_codec == "librav1e":
-        cmd.extend(["-speed", AV1_AOM_CPU_USED_MAP.get(preset, "4"), "-qp", str(min(255, crf * 4))])
+        cmd.extend(["-speed", AV1_AOM_CPU_USED_MAP.get(std_preset, "4"), "-qp", str(min(255, crf * 4))])
     else:
-        cmd.extend(["-preset", preset if preset in VIDEO_PRESETS else "medium", "-crf", str(crf)])
+        cmd.extend(["-preset", std_preset, "-crf", str(crf)])
 
     _append_low_memory_flags(
         cmd,
