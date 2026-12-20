@@ -19,6 +19,7 @@ from services.ffmpeg import (
     detect_hardware_encoders,
     is_ffmpeg_available,
     normalize_video_codec,
+    resolve_svtav1_preset,
 )
 from services.ffprobe import MediaInfo
 from services.progress import ProgressReporter, format_encode_progress
@@ -226,6 +227,7 @@ async def run_encode_job(
 
     sw_settings = dict(settings)
     sw_settings["video_codec"] = sw_codec
+    sw_preset_label = resolve_svtav1_preset(preset) if sw_codec == "libsvtav1" else str(preset)
     sw_cmd = build_ffmpeg_command(input_path, output_path, media, sw_settings, hw_encoder=None)
     logger.info("Job %s starting SW encode with %s", job_id, sw_codec)
     rc, err = await _run_ffmpeg_once(
@@ -233,7 +235,7 @@ async def run_encode_job(
         media,
         job_id,
         sw_codec,
-        preset,
+        sw_preset_label,
         reporter,
         cancel_event,
         max_dur,
@@ -250,7 +252,7 @@ async def run_encode_job(
             media,
             job_id,
             sw_codec,
-            preset,
+            sw_preset_label,
             reporter,
             cancel_event,
             max_dur,
@@ -348,12 +350,17 @@ async def run_merge_job(
 
     cmd = build_merge_reencode_command(input_paths, medias, output_path, reenc_settings)
     logger.info("Job %s starting re-encode merge (%s) of %d clips", job_id, v_codec, len(input_paths))
+    merge_preset_label = (
+        resolve_svtav1_preset(reenc_settings.get("preset", "6"))
+        if v_codec == "libsvtav1"
+        else str(reenc_settings.get("preset", "medium"))
+    )
     rc, err = await _run_ffmpeg_once(
         cmd,
         summary_media,
         job_id,
         f"{v_codec} (merge)",
-        reenc_settings.get("preset", "medium"),
+        merge_preset_label,
         reporter,
         cancel_event,
         max_dur,
@@ -369,7 +376,7 @@ async def run_merge_job(
             summary_media,
             job_id,
             f"{v_codec} (merge)",
-            reenc_settings.get("preset", "medium"),
+            merge_preset_label,
             reporter,
             cancel_event,
             max_dur,
