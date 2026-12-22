@@ -467,3 +467,21 @@ def test_av1_crf_45_preset_6_and_custom_crf():
             for btn in row:
                 if btn.callback_data:
                     assert len(btn.callback_data.encode("utf-8")) <= 64
+
+
+@pytest.mark.asyncio
+async def test_safe_edit_text_ignores_message_not_modified_and_no_circular_import():
+    from pyrogram.errors import MessageNotModified
+    from utils.formatting import safe_edit_text
+    import handlers.settings as h_settings
+    import keyboards.settings as kb_settings
+
+    assert callable(kb_settings.user_settings_keyboard)
+    assert callable(h_settings.register_settings_handlers)
+
+    class _DummyMsg:
+        async def edit_text(self, *args, **kwargs):
+            raise MessageNotModified()
+
+    # Should swallow MessageNotModified silently without raising
+    await safe_edit_text(_DummyMsg(), "same text")
