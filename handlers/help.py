@@ -8,6 +8,7 @@ from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery, Message
 
 from keyboards.main import help_keyboard
+from utils.formatting import safe_edit_text
 from utils.permissions import check_user_not_banned
 
 
@@ -91,4 +92,4 @@ def register_help_handlers(app: Client) -> None:
         topic = query.data.split(":")[1]
         await query.answer()
         text = HELP_TOPICS.get(topic, HELP_OVERVIEW_TEXT)
-        await query.message.edit_text(text, reply_markup=help_keyboard())
+        await safe_edit_text(query.message, text, reply_markup=help_keyboard())
