@@ -14,8 +14,16 @@ from handlers.state import (
     cleanup_cancelled_configuring_job,
     get_configuring_session,
     pop_configuring_session,
+    prompt_reply_markup,
     render_encoding_view,
     set_awaiting_input,
+)
+from services.ffmpeg import (
+    AV1_CODECS,
+    DEFAULT_AV1_CRF,
+    DEFAULT_AV1_PRESET,
+    normalize_video_codec,
+    resolve_standard_preset,
 )
 from services.queue import queue_manager
 from utils.formatting import escape_html
@@ -68,7 +76,18 @@ def register_encoding_handlers(app: Client) -> None:
             if val not in limits.allowed_codecs:
                 await query.answer("This codec is restricted for your tier/group.", show_alert=True)
                 return
+            prev_norm = normalize_video_codec(settings.get("video_codec"))
+            new_norm = normalize_video_codec(val)
             settings["video_codec"] = val
+            if new_norm in AV1_CODECS and prev_norm not in AV1_CODECS:
+                if int(settings.get("crf", 23)) <= 30:
+                    settings["crf"] = DEFAULT_AV1_CRF
+                if new_norm == "libsvtav1" and str(settings.get("preset", "medium")) == "medium":
+                    settings["preset"] = DEFAULT_AV1_PRESET
+            elif new_norm not in AV1_CODECS and prev_norm in AV1_CODECS:
+                if int(settings.get("crf", 45)) >= 35:
+                    settings["crf"] = 23
+                settings["preset"] = resolve_standard_preset(settings.get("preset"))
             await db.update_job(job_id, {"encoding_settings": settings})
             await query.answer(f"Codec: {val}")
             await _refresh_menu(query, job_id, "main")
@@ -157,19 +176,26 @@ def register_encoding_handlers(app: Client) -> None:
             if action == "askres" and not limits.allow_custom_res:
                 await query.answer("🔒 Custom resolution is restricted for your tier.", show_alert=True)
                 return
+            v_codec = normalize_video_codec(settings.get("video_codec"))
+            max_crf = 63 if v_codec in AV1_CODECS else 51
+            sample_crf = DEFAULT_AV1_CRF if v_codec in AV1_CODECS else 21
             field = "crf" if action == "askcrf" else "custom_resolution"
             prompt = (
-                "Send a custom CRF integer between 0 and 51 (e.g. <code>21</code>):"
+                f"Send a custom CRF integer between 0 and {max_crf} (e.g. <code>{sample_crf}</code>), "
+                f"or use <code>/crf {sample_crf}</code>:"
                 if field == "crf"
                 else "Send custom resolution as <code>WIDTHxHEIGHT</code> (e.g. <code>1280x720</code>):"
             )
             await set_awaiting_input(
-                job["user_id"],
+                query.from_user.id,
                 query.message.chat.id,
                 {"kind": "enc", "job_id": job_id, "field": field, "msg_id": query.message.id, "view": "main"},
             )
             await query.answer()
-            await query.message.reply_text(f"✏️ {prompt} (Send /cancel_input to abort)")
+            await query.message.reply_text(
+                f"✏️ {prompt} (Send /cancel_input to abort)",
+                reply_markup=prompt_reply_markup(query.message),
+            )
 
         elif action == "cancel":
             await cleanup_cancelled_configuring_job(job_id)
