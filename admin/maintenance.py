@@ -14,6 +14,7 @@ from database import db
 from keyboards.admin import admin_maintenance_keyboard
 from services.queue import queue_manager
 from utils.logger import logger
+from utils.formatting import safe_edit_text
 from utils.permissions import has_admin_permission
 
 
@@ -114,7 +115,7 @@ def register_admin_maintenance(app: Client) -> None:
             return
         s = await db.get_admin_settings()
         await query.answer()
-        await query.message.edit_text(_format_maint_text(s), reply_markup=admin_maintenance_keyboard(s))
+        await safe_edit_text(query.message, _format_maint_text(s), reply_markup=admin_maintenance_keyboard(s))
 
     @app.on_callback_query(filters.regex(r"^adm:acc:(pm|inline|group)$"))
     async def cb_access_toggle(client: Client, query: CallbackQuery) -> None:
@@ -133,7 +134,7 @@ def register_admin_maintenance(app: Client) -> None:
         s = await db.update_admin_settings({field: new_val})
         label = {"pm": "Bot PM Tasks", "inline": "Inline Mode", "group": "Group Mode"}[target]
         await query.answer(f"{label}: {'Open' if new_val else 'Closed'}")
-        await query.message.edit_text(_format_maint_text(s), reply_markup=admin_maintenance_keyboard(s))
+        await safe_edit_text(query.message, _format_maint_text(s), reply_markup=admin_maintenance_keyboard(s))
 
     @app.on_callback_query(filters.regex(r"^adm:maint:(tog|stopnew|cancelq|cancela|restart)$"))
     async def cb_maint_action(client: Client, query: CallbackQuery) -> None:
@@ -163,4 +164,4 @@ def register_admin_maintenance(app: Client) -> None:
             asyncio.create_task(perform_graceful_restart())
             return
 
-        await query.message.edit_text(_format_maint_text(s), reply_markup=admin_maintenance_keyboard(s))
+        await safe_edit_text(query.message, _format_maint_text(s), reply_markup=admin_maintenance_keyboard(s))
