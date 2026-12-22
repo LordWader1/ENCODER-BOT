@@ -1,152 +1,151 @@
 """
-/settings command and personal persistent user settings callbacks.
+Personal user settings inline keyboards.
 """
 
 from __future__ import annotations
 
-from pyrogram import Client, filters
-from pyrogram.types import CallbackQuery, Message
+from typing import Any, Dict
 
-from database import db
-from handlers.state import prompt_reply_markup, set_awaiting_input
-from keyboards.settings import user_settings_keyboard
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 from services.ffmpeg import (
     AV1_CODECS,
-    DEFAULT_AV1_CRF,
-    DEFAULT_AV1_PRESET,
     normalize_video_codec,
     resolve_standard_preset,
+    resolve_svtav1_preset,
 )
-from utils.formatting import escape_html
-from utils.permissions import check_user_not_banned
 
 
-def _format_user_settings_text(us: dict) -> str:
-    wm = us.get("watermark_pref") or {}
-    return (
-        "⚙️ <b>PERSONAL ENCODING SETTINGS</b>\n\n"
-        f"• Default Codec: <code>{escape_html(str(us.get('default_codec', 'libx264')))}</code> | "
-        f"Format: <code>{escape_html(str(us.get('default_format', 'mp4')).upper())}</code>\n"
-        f"• Default CRF: <code>{us.get('default_crf', 23)}</code> | "
-        f"Preset: <code>{escape_html(str(us.get('default_preset', 'medium')))}</code>\n"
-        f"• Default Resolution: <code>{escape_html(str(us.get('default_resolution', 'original')))}</code>\n"
-        f"• Audio: <code>{escape_html(str(us.get('default_audio_codec', 'aac')))}</code> | "
-        f"<code>{escape_html(str(us.get('audio_bitrate', '128k')))}</code> | "
-        f"<code>{escape_html(str(us.get('audio_channels', 'stereo')))}</code> | "
-        f"<code>{us.get('sample_rate', 48000)}Hz</code>\n"
-        f"• Force Subtitle: <code>{'ON' if us.get('force_subtitle') else 'OFF'}</code> "
-        f"(Lang: <code>{escape_html(str(us.get('preferred_sub_lang', 'eng')))}</code>)\n"
-        f"• Remove Metadata: <code>{'ON' if us.get('remove_metadata') else 'OFF'}</code> | "
-        f"Auto Watermark: <code>{'ON' if wm.get('enabled') else 'OFF'}</code>\n"
-        f"• Auto Encode: <code>{'ON' if us.get('auto_encode') else 'OFF'}</code> | "
-        f"Notifications: <code>{'ON' if us.get('notify_pref', True) else 'OFF'}</code>"
-    )
+def _mark(label: str, active: bool) -> str:
+    return f"✓ {label}" if active else label
 
 
-def register_settings_handlers(app: Client) -> None:
-    @app.on_message(filters.command("settings"))
-    async def cmd_settings(client: Client, message: Message) -> None:
-        if not await check_user_not_banned(message):
-            return
-        user = message.from_user
-        assert user is not None
-        doc = await db.ensure_user(user.id, user.username, user.first_name)
-        us = doc.get("user_settings") or {}
-        await message.reply_text(
-            _format_user_settings_text(us),
-            reply_markup=user_settings_keyboard(us),
-        )
+def user_settings_keyboard(us: Dict[str, Any]) -> InlineKeyboardMarkup:
+    codec = normalize_video_codec(us.get("default_codec", "libx264"))
+    is_av1 = codec in AV1_CODECS
+    fmt = us.get("default_format", "mp4")
+    crf = int(us.get("default_crf", 45 if is_av1 else 23))
+    preset = str(us.get("default_preset", "6" if codec == "libsvtav1" else "medium"))
+    res = us.get("default_resolution", "original")
+    acodec = us.get("default_audio_codec", "aac")
+    force_sub = bool(us.get("force_subtitle", False))
+    rem_meta = bool(us.get("remove_metadata", False))
+    auto_enc = bool(us.get("auto_encode", False))
+    notify = bool(us.get("notify_pref", True))
+    wm_on = bool((us.get("watermark_pref") or {}).get("enabled", False))
 
-    @app.on_callback_query(filters.regex(r"^uset:"))
-    async def cb_user_settings(client: Client, query: CallbackQuery) -> None:
-        if not await check_user_not_banned(query):
-            return
-        user = query.from_user
-        doc = await db.ensure_user(user.id, user.username, user.first_name)
-        us = dict(doc.get("user_settings") or {})
-        parts = query.data.split(":")
-        action = parts[1]
-
-        if action == "vc":
-            prev_norm = normalize_video_codec(us.get("default_codec", "libx264"))
-            new_norm = normalize_video_codec(parts[2])
-            updates = {"default_codec": parts[2]}
-            if new_norm in AV1_CODECS and prev_norm not in AV1_CODECS:
-                if int(us.get("default_crf", 23)) <= 30:
-                    updates["default_crf"] = DEFAULT_AV1_CRF
-                if new_norm == "libsvtav1" and str(us.get("default_preset", "medium")) == "medium":
-                    updates["default_preset"] = DEFAULT_AV1_PRESET
-            elif new_norm not in AV1_CODECS and prev_norm in AV1_CODECS:
-                if int(us.get("default_crf", 45)) >= 35:
-                    updates["default_crf"] = 23
-                updates["default_preset"] = resolve_standard_preset(us.get("default_preset"))
-            us = (await db.update_user_settings(user.id, updates))["user_settings"]
-        elif action == "fmt":
-            us = (await db.update_user_settings(user.id, {"default_format": parts[2]}))["user_settings"]
-        elif action == "crf":
-            us = (await db.update_user_settings(user.id, {"default_crf": int(parts[2])}))["user_settings"]
-        elif action == "pre":
-            us = (await db.update_user_settings(user.id, {"default_preset": parts[2]}))["user_settings"]
-        elif action == "res":
-            us = (await db.update_user_settings(user.id, {"default_resolution": parts[2]}))["user_settings"]
-        elif action == "ac":
-            us = (await db.update_user_settings(user.id, {"default_audio_codec": parts[2]}))["user_settings"]
-        elif action == "chcycle":
-            cycle = ["mono", "stereo", "5.1"]
-            cur = us.get("audio_channels", "stereo")
-            nxt = cycle[(cycle.index(cur) + 1) % len(cycle)] if cur in cycle else "stereo"
-            us = (await db.update_user_settings(user.id, {"audio_channels": nxt}))["user_settings"]
-        elif action == "srcycle":
-            cycle = [44100, 48000, 96000]
-            cur = int(us.get("sample_rate", 48000))
-            nxt = cycle[(cycle.index(cur) + 1) % len(cycle)] if cur in cycle else 48000
-            us = (await db.update_user_settings(user.id, {"sample_rate": nxt}))["user_settings"]
-        elif action == "tog":
-            key = parts[2]
-            if key in {"force_subtitle", "remove_metadata", "auto_encode", "notify_pref"}:
-                us = (await db.update_user_settings(user.id, {key: not bool(us.get(key))}))["user_settings"]
-        elif action == "togwm":
-            wm = dict(us.get("watermark_pref") or {})
-            wm["enabled"] = not bool(wm.get("enabled", False))
-            us = (await db.update_user_settings(user.id, {"watermark_pref": wm}))["user_settings"]
-        elif action == "reset":
-            us = (await db.reset_user_settings(user.id))["user_settings"]
-            await query.answer("🔄 Settings reset to defaults.", show_alert=True)
-            await query.message.edit_text(
-                _format_user_settings_text(us),
-                reply_markup=user_settings_keyboard(us),
-            )
-            return
-        elif action == "ask":
-            field = parts[2]
-            v_codec = normalize_video_codec(us.get("default_codec", "libx264"))
-            max_crf = 63 if v_codec in AV1_CODECS else 51
-            sample_crf = DEFAULT_AV1_CRF if v_codec in AV1_CODECS else 21
-            prompts = {
-                "crf": (
-                    f"Send a default CRF value between 0 and {max_crf} (e.g. <code>{sample_crf}</code>), "
-                    f"or use <code>/crf {sample_crf}</code>:"
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(_mark("H.264", codec == "libx264"), callback_data="uset:vc:libx264"),
+                InlineKeyboardButton(_mark("H.265", codec == "libx265"), callback_data="uset:vc:libx265"),
+                InlineKeyboardButton(_mark("AV1", codec == "libsvtav1"), callback_data="uset:vc:libsvtav1"),
+            ],
+            [
+                InlineKeyboardButton(_mark("MP4", fmt == "mp4"), callback_data="uset:fmt:mp4"),
+                InlineKeyboardButton(_mark("MKV", fmt == "mkv"), callback_data="uset:fmt:mkv"),
+                InlineKeyboardButton(_mark("AVI", fmt == "avi"), callback_data="uset:fmt:avi"),
+            ],
+            [
+                *(
+                    [
+                        InlineKeyboardButton(_mark(f"CRF {c}", crf == c), callback_data=f"uset:crf:{c}")
+                        for c in (35, 45, 50)
+                    ]
+                    if is_av1
+                    else [
+                        InlineKeyboardButton(_mark(f"CRF {c}", crf == c), callback_data=f"uset:crf:{c}")
+                        for c in (18, 23, 28)
+                    ]
                 ),
-                "abr": "Send default audio bitrate (e.g. <code>128k</code>, <code>192k</code>, <code>320k</code>):",
-                "sublang": "Send preferred subtitle language code (e.g. <code>eng</code>, <code>spa</code>, <code>jpn</code>):",
-            }
-            await set_awaiting_input(
-                user.id,
-                query.message.chat.id,
-                {"kind": "uset", "field": field, "msg_id": query.message.id},
-            )
-            await query.answer()
-            await query.message.reply_text(
-                f"✏️ {prompts.get(field, 'Send new value:')} (Send /cancel_input to abort)",
-                reply_markup=prompt_reply_markup(query.message),
-            )
-            return
-
-        await query.answer("Saved ✓")
-        try:
-            await query.message.edit_text(
-                _format_user_settings_text(us),
-                reply_markup=user_settings_keyboard(us),
-            )
-        except Exception:
-            pass
+                InlineKeyboardButton(
+                    f"✓ Custom ({crf})"
+                    if crf not in ({35, 45, 50} if is_av1 else {18, 23, 28})
+                    else "Custom CRF",
+                    callback_data="uset:ask:crf",
+                ),
+            ],
+            (
+                [
+                    InlineKeyboardButton(
+                        _mark("Preset 4", resolve_svtav1_preset(preset) == "4"),
+                        callback_data="uset:pre:4",
+                    ),
+                    InlineKeyboardButton(
+                        _mark("Preset 6", resolve_svtav1_preset(preset) == "6"),
+                        callback_data="uset:pre:6",
+                    ),
+                    InlineKeyboardButton(
+                        _mark("Preset 8", resolve_svtav1_preset(preset) == "8"),
+                        callback_data="uset:pre:8",
+                    ),
+                ]
+                if codec == "libsvtav1"
+                else [
+                    InlineKeyboardButton(
+                        _mark("Fast", resolve_standard_preset(preset) == "fast"),
+                        callback_data="uset:pre:fast",
+                    ),
+                    InlineKeyboardButton(
+                        _mark("Medium", resolve_standard_preset(preset) == "medium"),
+                        callback_data="uset:pre:medium",
+                    ),
+                    InlineKeyboardButton(
+                        _mark("Slow", resolve_standard_preset(preset) == "slow"),
+                        callback_data="uset:pre:slow",
+                    ),
+                ]
+            ),
+            [
+                InlineKeyboardButton(_mark("Orig", res == "original"), callback_data="uset:res:original"),
+                InlineKeyboardButton(_mark("1080p", res == "1080p"), callback_data="uset:res:1080p"),
+                InlineKeyboardButton(_mark("720p", res == "720p"), callback_data="uset:res:720p"),
+                InlineKeyboardButton(_mark("480p", res == "480p"), callback_data="uset:res:480p"),
+            ],
+            [
+                InlineKeyboardButton(_mark("Copy", acodec == "copy"), callback_data="uset:ac:copy"),
+                InlineKeyboardButton(_mark("AAC", acodec == "aac"), callback_data="uset:ac:aac"),
+                InlineKeyboardButton(_mark("OPUS", acodec == "opus"), callback_data="uset:ac:opus"),
+                InlineKeyboardButton(_mark("MP3", acodec == "mp3"), callback_data="uset:ac:mp3"),
+            ],
+            [
+                InlineKeyboardButton(f"Audio BR: {us.get('audio_bitrate', '128k')}", callback_data="uset:ask:abr"),
+                InlineKeyboardButton(f"Channels: {us.get('audio_channels', 'stereo')}", callback_data="uset:chcycle"),
+                InlineKeyboardButton(f"SR: {us.get('sample_rate', 48000)}", callback_data="uset:srcycle"),
+            ],
+            [
+                InlineKeyboardButton(
+                    f"Force Sub: {'🟢' if force_sub else '🔴'}",
+                    callback_data="uset:tog:force_subtitle",
+                ),
+                InlineKeyboardButton(
+                    f"Sub Lang: {us.get('preferred_sub_lang', 'eng')}",
+                    callback_data="uset:ask:sublang",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    f"Strip Meta: {'🟢' if rem_meta else '🔴'}",
+                    callback_data="uset:tog:remove_metadata",
+                ),
+                InlineKeyboardButton(
+                    f"Auto Watermark: {'🟢' if wm_on else '🔴'}",
+                    callback_data="uset:togwm",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    f"Auto Encode: {'🟢' if auto_enc else '🔴'}",
+                    callback_data="uset:tog:auto_encode",
+                ),
+                InlineKeyboardButton(
+                    f"Notify: {'🟢' if notify else '🔴'}",
+                    callback_data="uset:tog:notify_pref",
+                ),
+            ],
+            [
+                InlineKeyboardButton("🔄 Reset to Defaults", callback_data="uset:reset"),
+                InlineKeyboardButton("🏠 Home", callback_data="menu:start"),
+            ],
+        ]
+    )
