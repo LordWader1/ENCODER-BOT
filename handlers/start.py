@@ -16,7 +16,7 @@ from services.cleanup import get_system_metrics
 from services.queue import queue_manager
 from services.quota import get_remaining_daily_quota
 from services.subscription import enforce_force_subscription
-from utils.formatting import escape_html, format_datetime, format_duration
+from utils.formatting import escape_html, format_datetime, format_duration, safe_edit_text
 from utils.permissions import check_user_not_banned, is_bot_admin
 
 
@@ -158,7 +158,8 @@ def register_start_handlers(app: Client) -> None:
         if action == "start":
             admin = await is_bot_admin(user.id)
             bot_uname = config.BOT_USERNAME
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 _start_text(user.first_name or "User", is_group=query.message.chat.type != ChatType.PRIVATE),
                 reply_markup=start_keyboard(is_admin=admin, bot_username=bot_uname),
             )
@@ -169,7 +170,8 @@ def register_start_handlers(app: Client) -> None:
                 else None
             )
             text = await build_mystats_text(user.id, group_doc=group_doc)
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 text,
                 reply_markup=start_keyboard(is_admin=await is_bot_admin(user.id)),
             )
@@ -185,18 +187,20 @@ def register_start_handlers(app: Client) -> None:
                 f"<b>Queued:</b> {queue_manager.pending_count} | "
                 f"<b>Workers:</b> {queue_manager.worker_count}"
             )
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 text,
                 reply_markup=start_keyboard(is_admin=await is_bot_admin(user.id)),
             )
         elif action == "settings":
             user_doc = await db.ensure_user(user.id, user.username, user.first_name)
             us = user_doc.get("user_settings") or {}
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 "⚙️ <b>PERSONAL ENCODING SETTINGS</b>\n\n"
                 "Changes saved here persist across restarts and apply to your new jobs.",
                 reply_markup=user_settings_keyboard(us),
             )
         elif action == "help":
             from handlers.help import HELP_OVERVIEW_TEXT
-            await query.message.edit_text(HELP_OVERVIEW_TEXT, reply_markup=help_keyboard())
+            await safe_edit_text(query.message, HELP_OVERVIEW_TEXT, reply_markup=help_keyboard())
