@@ -8,9 +8,16 @@ from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery, Message
 
 from database import db
-from handlers.state import set_awaiting_input
+from handlers.state import prompt_reply_markup, set_awaiting_input
 from keyboards.settings import user_settings_keyboard
-from utils.formatting import escape_html
+from services.ffmpeg import (
+    AV1_CODECS,
+    DEFAULT_AV1_CRF,
+    DEFAULT_AV1_PRESET,
+    normalize_video_codec,
+    resolve_standard_preset,
+)
+from utils.formatting import escape_html, safe_edit_text
 from utils.permissions import check_user_not_banned
 
 
@@ -61,7 +68,19 @@ def register_settings_handlers(app: Client) -> None:
         action = parts[1]
 
         if action == "vc":
-            us = (await db.update_user_settings(user.id, {"default_codec": parts[2]}))["user_settings"]
+            prev_norm = normalize_video_codec(us.get("default_codec", "libx264"))
+            new_norm = normalize_video_codec(parts[2])
+            updates = {"default_codec": parts[2]}
+            if new_norm in AV1_CODECS and prev_norm not in AV1_CODECS:
+                if int(us.get("default_crf", 23)) <= 30:
+                    updates["default_crf"] = DEFAULT_AV1_CRF
+                if new_norm == "libsvtav1" and str(us.get("default_preset", "medium")) == "medium":
+                    updates["default_preset"] = DEFAULT_AV1_PRESET
+            elif new_norm not in AV1_CODECS and prev_norm in AV1_CODECS:
+                if int(us.get("default_crf", 45)) >= 35:
+                    updates["default_crf"] = 23
+                updates["default_preset"] = resolve_standard_preset(us.get("default_preset"))
+            us = (await db.update_user_settings(user.id, updates))["user_settings"]
         elif action == "fmt":
             us = (await db.update_user_settings(user.id, {"default_format": parts[2]}))["user_settings"]
         elif action == "crf":
@@ -93,15 +112,22 @@ def register_settings_handlers(app: Client) -> None:
         elif action == "reset":
             us = (await db.reset_user_settings(user.id))["user_settings"]
             await query.answer("🔄 Settings reset to defaults.", show_alert=True)
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 _format_user_settings_text(us),
                 reply_markup=user_settings_keyboard(us),
             )
             return
         elif action == "ask":
             field = parts[2]
+            v_codec = normalize_video_codec(us.get("default_codec", "libx264"))
+            max_crf = 63 if v_codec in AV1_CODECS else 51
+            sample_crf = DEFAULT_AV1_CRF if v_codec in AV1_CODECS else 21
             prompts = {
-                "crf": "Send a default CRF value between 0 and 51 (e.g. <code>21</code>):",
+                "crf": (
+                    f"Send a default CRF value between 0 and {max_crf} (e.g. <code>{sample_crf}</code>), "
+                    f"or use <code>/crf {sample_crf}</code>:"
+                ),
                 "abr": "Send default audio bitrate (e.g. <code>128k</code>, <code>192k</code>, <code>320k</code>):",
                 "sublang": "Send preferred subtitle language code (e.g. <code>eng</code>, <code>spa</code>, <code>jpn</code>):",
             }
@@ -112,7 +138,8 @@ def register_settings_handlers(app: Client) -> None:
             )
             await query.answer()
             await query.message.reply_text(
-                f"✏️ {prompts.get(field, 'Send new value:')} (Send /cancel_input to abort)"
+                f"✏️ {prompts.get(field, 'Send new value:')} (Send /cancel_input to abort)",
+                reply_markup=prompt_reply_markup(query.message),
             )
             return
 
