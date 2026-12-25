@@ -11,7 +11,14 @@ from pyrogram.enums import ChatType
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from database import db
-from handlers.state import INSPECT_CANCEL_EVENTS, create_configuring_job, render_encoding_view
+from handlers.state import (
+    cleanup_cancelled_configuring_job,
+    clear_inspect_cancel,
+    create_configuring_job,
+    pop_configuring_session,
+    register_inspect_cancel,
+    render_encoding_view,
+)
 from services.cleanup import check_system_resources, cleanup_job_workspace, get_job_workspace
 from services.downloader import DownloadCancelledError, DownloadSizeExceededError, download_direct_url
 from services.ffprobe import probe_media
@@ -19,7 +26,7 @@ from services.group_auth import check_group_access
 from services.progress import ProgressReporter
 from services.queue import generate_job_id, queue_manager
 from services.subscription import enforce_force_subscription
-from utils.formatting import escape_html
+from utils.formatting import escape_html, safe_edit_text
 from utils.limits import get_effective_limits
 from utils.permissions import check_pm_access, check_user_not_banned
 from utils.validators import validate_url_ssrf
@@ -99,7 +106,7 @@ def register_direct_download_handlers(app: Client) -> None:
         job_id = generate_job_id()
         work_dir = get_job_workspace(job_id)
         cancel_ev = asyncio.Event()
-        INSPECT_CANCEL_EVENTS[job_id] = cancel_ev
+        register_inspect_cancel(job_id, user.id, url[:60], cancel_ev)
         status_msg = await message.reply_text(
             f"🌐 Validating &amp; downloading URL for job <code>{job_id}</code>...",
             reply_markup=InlineKeyboardMarkup(
@@ -121,7 +128,8 @@ def register_direct_download_handlers(app: Client) -> None:
             media_info = await probe_media(local_path)
             if limits.max_duration_sec > 0 and media_info.duration > limits.max_duration_sec:
                 cleanup_job_workspace(job_id)
-                await status_msg.edit_text(
+                await safe_edit_text(
+                    status_msg,
                     f"❌ Video duration ({int(media_info.duration)}s) exceeds your tier limit "
                     f"({limits.max_duration_sec}s)."
                 )
@@ -151,20 +159,21 @@ def register_direct_download_handlers(app: Client) -> None:
                     source_key=source_key,
                 )
                 if ok:
-                    await status_msg.edit_text(f"🚀 Auto-encode queued (<code>{job_id}</code>): {msg_txt}")
+                    pop_configuring_session(job_id)
+                    await safe_edit_text(status_msg, f"🚀 Auto-encode queued (<code>{job_id}</code>): {msg_txt}")
                 else:
-                    cleanup_job_workspace(job_id)
-                    await status_msg.edit_text(msg_txt)
+                    await cleanup_cancelled_configuring_job(job_id)
+                    await safe_edit_text(status_msg, msg_txt)
                 return
 
             text, kb = await render_encoding_view(job_id, view="main")
-            await status_msg.edit_text(text, reply_markup=kb)
+            await safe_edit_text(status_msg, text, reply_markup=kb)
 
         except (DownloadCancelledError, DownloadSizeExceededError, ValueError) as exc:
             cleanup_job_workspace(job_id)
-            await status_msg.edit_text(f"❌ {escape_html(str(exc))}")
+            await safe_edit_text(status_msg, f"❌ {escape_html(str(exc))}")
         except Exception as exc:
             cleanup_job_workspace(job_id)
-            await status_msg.edit_text(f"❌ Direct download failed: <code>{escape_html(str(exc)[:300])}</code>")
+            await safe_edit_text(status_msg, f"❌ Direct download failed: <code>{escape_html(str(exc)[:300])}</code>")
         finally:
-            INSPECT_CANCEL_EVENTS.pop(job_id, None)
+            clear_inspect_cancel(job_id)

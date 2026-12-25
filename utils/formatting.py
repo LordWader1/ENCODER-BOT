@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import html
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
+
+from pyrogram.errors import FloodWait, MessageIdInvalid, MessageNotModified
 
 
 def escape_html(text: str | None) -> str:
@@ -63,3 +65,32 @@ def compression_ratio_str(original_bytes: int, encoded_bytes: int) -> str:
     if pct >= 0:
         return f"{pct:.1f}% smaller (-{format_bytes(diff)})"
     return f"{abs(pct):.1f}% larger (+{format_bytes(abs(diff))})"
+
+
+async def safe_edit_text(
+    message: Any, text: str, reply_markup: Any = None, **kwargs: Any
+) -> None:
+    """Edits a Telegram message while safely ignoring MessageNotModified / deleted messages."""
+    if not message:
+        return
+    try:
+        if reply_markup is not None:
+            await message.edit_text(text, reply_markup=reply_markup, **kwargs)
+        else:
+            await message.edit_text(text, **kwargs)
+    except (MessageNotModified, MessageIdInvalid):
+        pass
+    except FloodWait:
+        pass
+
+
+async def safe_edit_reply_markup(message: Any, reply_markup: Any = None) -> None:
+    """Updates inline keyboard markup while safely ignoring MessageNotModified / deleted messages."""
+    if not message:
+        return
+    try:
+        await message.edit_reply_markup(reply_markup)
+    except (MessageNotModified, MessageIdInvalid):
+        pass
+    except FloodWait:
+        pass

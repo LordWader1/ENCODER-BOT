@@ -1,5 +1,7 @@
 pyrofork>=2.3.45
 tgcrypto-pyrofork>=1.2.7
+cryptg>=0.4.0
+cryptography>=42.0.0
 motor>=3.6.0
 pymongo[srv]>=4.9.0,<4.11
 dnspython>=2.6.0

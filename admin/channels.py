@@ -8,9 +8,9 @@ from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from database import db
-from handlers.state import set_awaiting_input
+from handlers.state import prompt_reply_markup, set_awaiting_input
 from keyboards.admin import admin_fsub_keyboard
-from utils.formatting import escape_html
+from utils.formatting import escape_html, safe_edit_text
 from utils.permissions import has_admin_permission
 
 
@@ -33,7 +33,7 @@ def format_fsub_text(admin_settings: dict, channels: list[dict]) -> str:
 def register_admin_channels(app: Client) -> None:
     @app.on_message(filters.command("forcesub"))
     async def cmd_forcesub(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "manage_channels"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "manage_channels"):
             await message.reply_text("⛔ Permission denied.")
             return
         s = await db.get_admin_settings()
@@ -53,7 +53,8 @@ def register_admin_channels(app: Client) -> None:
         channels = await db.list_force_sub_channels(group_id=None)
         enabled = bool((s.get("force_subscription_settings") or {}).get("enabled", False))
         await query.answer()
-        await query.message.edit_text(
+        await safe_edit_text(
+            query.message,
             format_fsub_text(s, channels),
             reply_markup=admin_fsub_keyboard(enabled),
         )
@@ -72,7 +73,8 @@ def register_admin_channels(app: Client) -> None:
             s = await db.update_admin_settings({"force_subscription_settings": fcfg})
             channels = await db.list_force_sub_channels(group_id=None)
             await query.answer(f"Force Sub {'enabled' if fcfg['enabled'] else 'disabled'}.")
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 format_fsub_text(s, channels),
                 reply_markup=admin_fsub_keyboard(fcfg["enabled"]),
             )
@@ -90,7 +92,8 @@ def register_admin_channels(app: Client) -> None:
                     f"  Link: {escape_html(ch.get('invite_url', ''))}"
                 )
             await query.answer()
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 "\n".join(lines),
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="adm:fsub")]]),
                 disable_web_page_preview=True,
@@ -108,7 +111,8 @@ def register_admin_channels(app: Client) -> None:
                 "➕ Send channel info in one line:\n"
                 "<code>channel_id | invite_url | button_label</code>\n"
                 "Example: <code>-1001234567890 | https://t.me/+AbCdEf | Join Updates</code>\n"
-                "(Make sure the bot is an admin in the channel! /cancel_input to abort)"
+                "(Make sure the bot is an admin in the channel! /cancel_input to abort)",
+                reply_markup=prompt_reply_markup(query.message),
             )
         elif action == "rm":
             await set_awaiting_input(
@@ -117,7 +121,10 @@ def register_admin_channels(app: Client) -> None:
                 {"kind": "adm_fsub_rm", "msg_id": query.message.id},
             )
             await query.answer()
-            await query.message.reply_text("➖ Send the Channel ID (or @username) to remove: (or /cancel_input)")
+            await query.message.reply_text(
+                "➖ Send the Channel ID (or @username) to remove: (or /cancel_input)",
+                reply_markup=prompt_reply_markup(query.message),
+            )
         elif action == "msg":
             await set_awaiting_input(
                 query.from_user.id,
@@ -125,4 +132,7 @@ def register_admin_channels(app: Client) -> None:
                 {"kind": "adm_fsub_msg", "msg_id": query.message.id},
             )
             await query.answer()
-            await query.message.reply_text("✏️ Send the new custom force-subscription prompt message (HTML allowed): (or /cancel_input)")
+            await query.message.reply_text(
+                "✏️ Send the new custom force-subscription prompt message (HTML allowed): (or /cancel_input)",
+                reply_markup=prompt_reply_markup(query.message),
+            )

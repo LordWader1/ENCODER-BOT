@@ -11,7 +11,7 @@ import time
 from typing import Optional
 
 from PIL import Image
-from pyrogram import Client
+from pyrogram import Client, StopTransmission
 from pyrogram.errors import FloodWait, PeerIdInvalid, UserIsBlocked
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -25,6 +25,13 @@ from utils.logger import logger
 
 class UploadCancelledError(Exception):
     pass
+
+
+async def _sleep_interruptible(seconds: float, cancel_event: asyncio.Event) -> None:
+    try:
+        await asyncio.wait_for(cancel_event.wait(), timeout=max(0.1, seconds))
+    except asyncio.TimeoutError:
+        return
 
 
 def _prepare_jpeg_thumb(raw_thumb: str) -> Optional[str]:
@@ -121,12 +128,11 @@ async def upload_encoded_media(
                 raise UploadCancelledError("Upload cancelled.")
 
             started_at = time.monotonic()
-            loop = asyncio.get_running_loop()
 
-            def _progress_cb(current: int, total: int) -> None:
+            async def _progress_cb(current: int, total: int) -> None:
                 if cancel_event.is_set():
-                    raise UploadCancelledError("Upload cancelled.")
-                if reporter:
+                    raise StopTransmission()
+                if reporter and reporter.should_update():
                     text = format_transfer_progress(
                         "⬆️ UPLOADING ENCODED FILE",
                         file_name,
@@ -135,11 +141,11 @@ async def upload_encoded_media(
                         started_at,
                         job_id,
                     )
-                    asyncio.run_coroutine_threadsafe(reporter.update(text), loop)
+                    await reporter.update(text)
 
             try:
                 if is_streamable_video:
-                    sent = await client.send_video(
+                    ul_coro = client.send_video(
                         chat_id=target_chat_id,
                         video=output_path,
                         caption=caption,
@@ -152,7 +158,7 @@ async def upload_encoded_media(
                         progress=_progress_cb,
                     )
                 else:
-                    sent = await client.send_document(
+                    ul_coro = client.send_document(
                         chat_id=target_chat_id,
                         document=output_path,
                         caption=caption,
@@ -160,21 +166,37 @@ async def upload_encoded_media(
                         reply_to_message_id=reply_to_message_id,
                         progress=_progress_cb,
                     )
-                return sent
+                ul_task = asyncio.create_task(ul_coro)
+                cancel_wait = asyncio.create_task(cancel_event.wait())
+                done, pending = await asyncio.wait(
+                    [ul_task, cancel_wait],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for p in pending:
+                    p.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+
+                if cancel_event.is_set():
+                    raise UploadCancelledError("Upload cancelled.")
+                return ul_task.result()
             except (UserIsBlocked, PeerIdInvalid):
                 raise
             except UploadCancelledError:
                 raise
             except FloodWait as fw:
+                if cancel_event.is_set():
+                    raise UploadCancelledError("Upload cancelled.")
                 wait_s = min(int(getattr(fw, "value", 5)) + 1, 60)
                 logger.warning("FloodWait during upload (attempt %d): %ss", attempt, wait_s)
-                await asyncio.sleep(wait_s)
+                await _sleep_interruptible(wait_s, cancel_event)
                 last_exc = fw
             except Exception as exc:
+                if cancel_event.is_set():
+                    raise UploadCancelledError("Upload cancelled.")
                 last_exc = exc
                 logger.warning("Upload attempt %d/%d failed: %s", attempt, max_retries, exc)
                 if attempt < max_retries:
-                    await asyncio.sleep(2 * attempt)
+                    await _sleep_interruptible(2 * attempt, cancel_event)
 
         raise RuntimeError(f"Upload failed after {max_retries} attempts: {last_exc}")
     finally:

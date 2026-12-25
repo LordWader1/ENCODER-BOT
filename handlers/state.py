@@ -9,7 +9,8 @@ import copy
 import time
 from typing import Any, Dict, Optional
 
-from pyrogram.types import Message
+from pyrogram.enums import ChatType
+from pyrogram.types import ForceReply, Message
 
 from database import db
 from keyboards.encoding import (
@@ -23,17 +24,42 @@ from keyboards.encoding import (
     watermark_menu_keyboard,
 )
 from services.cleanup import cleanup_job_workspace
-from services.ffmpeg import default_encoding_settings, estimate_output_size_bytes
+from services.ffmpeg import (
+    AV1_CODECS,
+    DEFAULT_AV1_CRF,
+    DEFAULT_AV1_PRESET,
+    default_encoding_settings,
+    estimate_output_size_bytes,
+    normalize_video_codec,
+    resolve_svtav1_preset,
+)
 from services.ffprobe import MediaInfo
 from services.queue import queue_manager
 from utils.formatting import escape_html, format_bytes, format_duration
-from utils.limits import get_effective_limits
+from utils.limits import EffectiveLimits, get_effective_limits
 
 
 # In-memory store for active interactive media sessions (keyed by job_id)
 # Stores {"media": MediaInfo, "local_path": str, "source_message": Message | None, "group_doc": dict | None}
 CONFIGURING_SESSIONS: Dict[str, Dict[str, Any]] = {}
 INSPECT_CANCEL_EVENTS: Dict[str, asyncio.Event] = {}
+INSPECT_CANCEL_META: Dict[str, Dict[str, Any]] = {}
+_MAX_CONFIGURING_SESSIONS = 200
+_MAX_INSPECT_CANCEL_EVENTS = 200
+
+
+def register_inspect_cancel(job_id: str, user_id: int, file_name: str, cancel_event: asyncio.Event) -> None:
+    while len(INSPECT_CANCEL_EVENTS) >= _MAX_INSPECT_CANCEL_EVENTS:
+        oldest_evt = next(iter(INSPECT_CANCEL_EVENTS))
+        INSPECT_CANCEL_EVENTS.pop(oldest_evt, None)
+        INSPECT_CANCEL_META.pop(oldest_evt, None)
+    INSPECT_CANCEL_EVENTS[job_id] = cancel_event
+    INSPECT_CANCEL_META[job_id] = {"user_id": user_id, "file_name": file_name}
+
+
+def clear_inspect_cancel(job_id: str) -> None:
+    INSPECT_CANCEL_EVENTS.pop(job_id, None)
+    INSPECT_CANCEL_META.pop(job_id, None)
 
 
 def get_configuring_session(job_id: str) -> Optional[Dict[str, Any]]:
@@ -41,12 +67,19 @@ def get_configuring_session(job_id: str) -> Optional[Dict[str, Any]]:
 
 
 def set_configuring_session(job_id: str, payload: Dict[str, Any]) -> None:
+    if len(CONFIGURING_SESSIONS) >= _MAX_CONFIGURING_SESSIONS and job_id not in CONFIGURING_SESSIONS:
+        evict_expired_configuring_sessions(max_age_seconds=1200)
+        while len(CONFIGURING_SESSIONS) >= _MAX_CONFIGURING_SESSIONS:
+            oldest_jid = next(iter(CONFIGURING_SESSIONS))
+            CONFIGURING_SESSIONS.pop(oldest_jid, None)
+            clear_inspect_cancel(oldest_jid)
+            cleanup_job_workspace(oldest_jid)
     data = dict(payload)
     data.setdefault("created_at_mono", time.monotonic())
     CONFIGURING_SESSIONS[job_id] = data
 
 
-def evict_expired_configuring_sessions(max_age_seconds: int = 2700) -> int:
+def evict_expired_configuring_sessions(max_age_seconds: int = 1200) -> int:
     now = time.monotonic()
     expired = [
         jid
@@ -55,12 +88,16 @@ def evict_expired_configuring_sessions(max_age_seconds: int = 2700) -> int:
     ]
     for jid in expired:
         CONFIGURING_SESSIONS.pop(jid, None)
-        INSPECT_CANCEL_EVENTS.pop(jid, None)
+        clear_inspect_cancel(jid)
         cleanup_job_workspace(jid)
+    while len(INSPECT_CANCEL_EVENTS) > _MAX_INSPECT_CANCEL_EVENTS:
+        oldest_evt = next(iter(INSPECT_CANCEL_EVENTS))
+        clear_inspect_cancel(oldest_evt)
     return len(expired)
 
 
 def pop_configuring_session(job_id: str) -> Optional[Dict[str, Any]]:
+    clear_inspect_cancel(job_id)
     return CONFIGURING_SESSIONS.pop(job_id, None)
 
 
@@ -78,6 +115,35 @@ async def get_awaiting_input(user_id: int, chat_id: int) -> Optional[Dict[str, A
 
 async def clear_awaiting_input(user_id: int, chat_id: int) -> None:
     await db.delete_session(_prompt_session_key(user_id, chat_id))
+
+
+def prompt_reply_markup(message_or_chat: Any) -> Optional[ForceReply]:
+    """Uses ForceReply(selective=True) in groups so BotFather Group Privacy still delivers replies."""
+    chat = getattr(message_or_chat, "chat", message_or_chat)
+    if getattr(chat, "type", None) in {ChatType.GROUP, ChatType.SUPERGROUP}:
+        return ForceReply(selective=True)
+    return None
+
+
+def clamp_settings_to_limits(enc_settings: Dict[str, Any], limits: EffectiveLimits) -> Dict[str, Any]:
+    """Ensures personal defaults cannot bypass updated admin tier or group limits."""
+    enc_settings["video_codec"] = normalize_video_codec(enc_settings.get("video_codec"))
+    if limits.allowed_codecs and enc_settings["video_codec"] not in limits.allowed_codecs:
+        enc_settings["video_codec"] = limits.allowed_codecs[0]
+    if limits.allowed_formats and enc_settings.get("output_format") not in limits.allowed_formats:
+        enc_settings["output_format"] = limits.allowed_formats[0]
+    if limits.allowed_resolutions and enc_settings.get("resolution") not in limits.allowed_resolutions:
+        enc_settings["resolution"] = "original"
+    if not limits.allow_subtitles and enc_settings.get("sub_mode") == "hardcode":
+        enc_settings["sub_mode"] = "copy"
+        enc_settings["force_subtitle"] = False
+    if not limits.allow_watermark and isinstance(enc_settings.get("watermark"), dict):
+        enc_settings["watermark"]["enabled"] = False
+    if not limits.allow_metadata:
+        enc_settings["remove_metadata"] = False
+    if not limits.allow_10bit and int(enc_settings.get("bit_depth", 8)) == 10:
+        enc_settings["bit_depth"] = 8
+    return enc_settings
 
 
 async def create_configuring_job(
@@ -106,6 +172,14 @@ async def create_configuring_job(
         enc_settings["crf"] = int(adm_s.get("default_crf", 23))
         enc_settings["preset"] = adm_s.get("default_preset", "medium")
         enc_settings["resolution"] = adm_s.get("default_resolution", "original")
+
+    limits = await get_effective_limits(user_id, group_doc=group_doc)
+    enc_settings = clamp_settings_to_limits(enc_settings, limits)
+    if normalize_video_codec(enc_settings.get("video_codec")) in AV1_CODECS:
+        if not user_doc and int(enc_settings.get("crf", 23)) == 23:
+            enc_settings["crf"] = DEFAULT_AV1_CRF
+        if not user_doc and str(enc_settings.get("preset", "medium")) == "medium":
+            enc_settings["preset"] = DEFAULT_AV1_PRESET
 
     if media.audio_streams:
         enc_settings["audio_track_order"] = [s.audio_order for s in media.audio_streams]
@@ -194,13 +268,19 @@ async def render_encoding_view(job_id: str, view: str = "main") -> tuple[str, An
     delivery_mode = job.get("delivery_mode", "chat")
 
     if view == "presets":
+        v_codec = normalize_video_codec(settings.get("video_codec"))
+        cur_pre = (
+            resolve_svtav1_preset(settings.get("preset", DEFAULT_AV1_PRESET))
+            if v_codec == "libsvtav1"
+            else settings.get("preset", "medium")
+        )
         text = (
             f"⚡ <b>SELECT ENCODING PRESET</b>\n\n"
             f"📄 <code>{escape_html(media.file_name)}</code>\n"
-            f"Current preset: <code>{settings.get('preset', 'medium')}</code>\n"
+            f"Current preset: <code>{cur_pre}</code>\n"
             "Slower presets achieve better compression at the same quality."
         )
-        return text, presets_keyboard(job_id, settings.get("preset", "medium"))
+        return text, presets_keyboard(job_id, cur_pre, v_codec)
 
     if view == "advanced":
         text = (
@@ -247,13 +327,18 @@ async def render_encoding_view(job_id: str, view: str = "main") -> tuple[str, An
 
     if view == "subtitles":
         ext_sub = settings.get("external_sub_path")
+        ext_sub_name = (
+            str(ext_sub).replace("\\", "/").rstrip("/").split("/")[-1]
+            if ext_sub
+            else "None"
+        )
         text = (
-            f"💬 <b>SUBTITLE & FORCE-SUB SETTINGS</b>\n\n"
+            f"💬 <b>SUBTITLE &amp; FORCE-SUB SETTINGS</b>\n\n"
             f"• Embedded Tracks: <b>{len(media.subtitle_streams)}</b>\n"
             f"• Mode: <code>{settings.get('sub_mode')}</code> | "
             f"Force Sub: <code>{'ON' if settings.get('force_subtitle') else 'OFF'}</code>\n"
             f"• Preferred Lang: <code>{settings.get('preferred_sub_lang', 'eng')}</code>\n"
-            f"• External Sub: <code>{escape_html(ext_sub.split('/')[-1].split('\\\\')[-1]) if ext_sub else 'None'}</code>"
+            f"• External Sub: <code>{escape_html(ext_sub_name)}</code>"
         )
         return text, subtitle_menu_keyboard(job_id, settings, media)
 

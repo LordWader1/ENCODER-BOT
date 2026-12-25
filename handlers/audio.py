@@ -13,8 +13,14 @@ from pyrogram.types import CallbackQuery, Message
 
 from database import db
 from handlers.download import initiate_telegram_media_flow
-from handlers.state import get_configuring_session, render_encoding_view, set_awaiting_input
+from handlers.state import (
+    get_configuring_session,
+    prompt_reply_markup,
+    render_encoding_view,
+    set_awaiting_input,
+)
 from services.ffprobe import MediaInfo
+from utils.formatting import safe_edit_text
 from utils.limits import get_effective_limits
 from utils.permissions import check_pm_access, check_user_not_banned, verify_callback_owner
 
@@ -81,16 +87,16 @@ def register_audio_handlers(app: Client) -> None:
                 {"kind": "enc", "job_id": job_id, "field": field, "msg_id": query.message.id, "view": "audio"},
             )
             await query.answer()
-            await query.message.reply_text(f"✏️ {prompt} (Send /cancel_input to abort)")
+            await query.message.reply_text(
+                f"✏️ {prompt} (Send /cancel_input to abort)",
+                reply_markup=prompt_reply_markup(query.message),
+            )
             return
 
         await db.update_job(job_id, {"encoding_settings": settings})
         await query.answer("Audio updated ✓")
         text, kb = await render_encoding_view(job_id, view="audio")
-        try:
-            await query.message.edit_text(text, reply_markup=kb)
-        except Exception:
-            pass
+        await safe_edit_text(query.message, text, reply_markup=kb)
 
     @app.on_callback_query(filters.regex(r"^af:"))
     async def cb_af_rearrange(client: Client, query: CallbackQuery) -> None:
@@ -121,7 +127,7 @@ def register_audio_handlers(app: Client) -> None:
                 return
             await query.answer()
             text, kb = await render_encoding_view(job_id, view="af")
-            await query.message.edit_text(text, reply_markup=kb)
+            await safe_edit_text(query.message, text, reply_markup=kb)
             return
 
         if action == "def":

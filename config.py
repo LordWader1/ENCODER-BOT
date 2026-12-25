@@ -99,15 +99,21 @@ class Config:
     INLINE_MODE_ENABLED: bool = _parse_bool(os.getenv("INLINE_MODE_ENABLED"), True)
 
     # Concurrency, Scalability & Resource Limits
-    MAX_CONCURRENT_JOBS: int = _parse_int(os.getenv("MAX_CONCURRENT_JOBS"), 2)
-    MAX_FFMPEG_PROCESSES: int = _parse_int(os.getenv("MAX_FFMPEG_PROCESSES"), 2)
+    MAX_CONCURRENT_JOBS: int = _parse_int(os.getenv("MAX_CONCURRENT_JOBS"), 1)
+    MAX_FFMPEG_PROCESSES: int = _parse_int(os.getenv("MAX_FFMPEG_PROCESSES"), 1)
     MAX_QUEUE_SIZE: int = _parse_int(os.getenv("MAX_QUEUE_SIZE"), 500)
     BOT_WORKERS: int = _parse_int(os.getenv("BOT_WORKERS"), 16)
+    MAX_CONCURRENT_TRANSMISSIONS: int = _parse_int(os.getenv("MAX_CONCURRENT_TRANSMISSIONS"), 16)
+    PYROFORK_SLEEP_THRESHOLD: int = _parse_int(os.getenv("PYROFORK_SLEEP_THRESHOLD"), 30)
+    PYROFORK_IPV6: bool = _parse_bool(os.getenv("PYROFORK_IPV6"), False)
+    DIRECT_DOWNLOAD_THREADS: int = _parse_int(os.getenv("DIRECT_DOWNLOAD_THREADS"), 8)
     RATE_LIMIT_PER_MIN: int = _parse_int(os.getenv("RATE_LIMIT_PER_MIN"), 20)
     MAX_ENCODING_DURATION: int = _parse_int(os.getenv("MAX_ENCODING_DURATION"), 7200)
     DOWNLOAD_TIMEOUT_SECONDS: int = _parse_int(os.getenv("DOWNLOAD_TIMEOUT_SECONDS"), 1800)
     MIN_FREE_DISK_MB: int = _parse_int(os.getenv("MIN_FREE_DISK_MB"), 300)
-    MAX_RAM_USAGE_PERCENT: int = _parse_int(os.getenv("MAX_RAM_USAGE_PERCENT"), 92)
+    MAX_RAM_USAGE_PERCENT: int = _parse_int(os.getenv("MAX_RAM_USAGE_PERCENT"), 88)
+    LOW_MEMORY_MODE: str = os.getenv("LOW_MEMORY_MODE", "auto").strip().lower() or "auto"
+    FFMPEG_THREADS: int = _parse_int(os.getenv("FFMPEG_THREADS"), 0)
 
     # Telegram MTProto Bot API transfer ceiling (~2000 MiB)
     TELEGRAM_MAX_FILE_SIZE_MB: int = 2000

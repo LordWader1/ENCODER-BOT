@@ -16,22 +16,24 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 
 from database import db
 from handlers.download import extract_media_descriptor
-from handlers.state import clear_awaiting_input, set_awaiting_input
+from handlers.state import clamp_settings_to_limits, clear_awaiting_input, set_awaiting_input
 from services.ffmpeg import default_encoding_settings
 from services.group_auth import check_group_access
 from services.queue import generate_job_id, queue_manager
 from services.quota import get_remaining_daily_quota
 from services.subscription import enforce_force_subscription
-from utils.formatting import escape_html, format_bytes
+from utils.formatting import escape_html, format_bytes, safe_edit_text
+from utils.limits import get_effective_limits
 from utils.permissions import check_pm_access, check_user_not_banned, verify_callback_owner
 from utils.validators import validate_url_ssrf
 
 
 # Active batch collection drafts keyed by batch_id
 BATCH_DRAFTS: Dict[str, Dict[str, Any]] = {}
+_MAX_BATCH_DRAFTS = 200
 
 
-def evict_expired_batch_drafts(max_age_seconds: int = 2700) -> int:
+def evict_expired_batch_drafts(max_age_seconds: int = 1200) -> int:
     now = time.monotonic()
     expired = [
         bid
@@ -195,6 +197,10 @@ def register_batch_handlers(app: Client) -> None:
             "created_at_mono": time.monotonic(),
             "items": [],
         }
+        if len(BATCH_DRAFTS) >= _MAX_BATCH_DRAFTS:
+            evict_expired_batch_drafts(max_age_seconds=1200)
+            while len(BATCH_DRAFTS) >= _MAX_BATCH_DRAFTS:
+                BATCH_DRAFTS.pop(next(iter(BATCH_DRAFTS)), None)
         BATCH_DRAFTS[batch_id] = draft
 
         # Support inline URLs passed right after /batch
@@ -241,7 +247,8 @@ def register_batch_handlers(app: Client) -> None:
             if 0 <= idx < len(draft["items"]):
                 draft["items"].pop(idx)
             await query.answer("Removed item.")
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 _format_batch_text(batch_id, draft),
                 reply_markup=_batch_keyboard(batch_id, draft["items"]),
             )
@@ -251,10 +258,12 @@ def register_batch_handlers(app: Client) -> None:
             BATCH_DRAFTS.pop(batch_id, None)
             await clear_awaiting_input(draft["user_id"], draft["chat_id"])
             await query.answer("Batch cancelled.")
-            await query.message.edit_text(f"🚫 Batch <code>{batch_id}</code> cancelled.")
+            await safe_edit_text(query.message, f"🚫 Batch <code>{batch_id}</code> cancelled.")
             return
 
         if action == "go":
+            if not await check_pm_access(query):
+                return
             items = list(draft["items"])
             if not items:
                 await query.answer("Add at least 1 video or URL first.", show_alert=True)
@@ -265,8 +274,12 @@ def register_batch_handlers(app: Client) -> None:
             await query.answer("Queuing batch jobs...")
 
             user_doc = await db.get_user(draft["user_id"])
-            base_settings = default_encoding_settings((user_doc or {}).get("user_settings"))
             group_doc = draft.get("group_doc")
+            limits = await get_effective_limits(draft["user_id"], group_doc=group_doc)
+            base_settings = clamp_settings_to_limits(
+                default_encoding_settings((user_doc or {}).get("user_settings")),
+                limits,
+            )
             delivery_mode = "chat"
             if group_doc:
                 dm = group_doc.get("group_settings", {}).get("delivery_mode", "ask")
@@ -328,7 +341,7 @@ def register_batch_handlers(app: Client) -> None:
                     queued_lines.append(f"• <code>{jid}</code>: {res_msg}")
                 else:
                     await db.update_job(jid, {"status": "failed", "error_message": res_msg})
-                    await status_msg.edit_text(f"❌ Batch #{idx} rejected: {res_msg}")
+                    await safe_edit_text(status_msg, f"❌ Batch #{idx} rejected: {res_msg}")
                     rejected_lines.append(f"• #{idx}: {res_msg}")
 
             summary = (
@@ -336,4 +349,4 @@ def register_batch_handlers(app: Client) -> None:
                 f"✅ Queued: <b>{len(queued_lines)}</b> | ❌ Rejected: <b>{len(rejected_lines)}</b>\n"
                 + ("\n".join(queued_lines[:10]))
             )
-            await query.message.edit_text(summary)
+            await safe_edit_text(query.message, summary)

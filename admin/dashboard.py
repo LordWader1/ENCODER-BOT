@@ -12,7 +12,7 @@ from handlers.state import set_awaiting_input
 from keyboards.admin import admin_main_keyboard
 from services.cleanup import get_system_metrics
 from services.queue import queue_manager
-from utils.formatting import format_duration
+from utils.formatting import format_duration, safe_edit_reply_markup, safe_edit_text
 from utils.permissions import check_user_not_banned, has_admin_permission, is_bot_admin, is_owner
 
 
@@ -144,7 +144,7 @@ def register_admin_dashboard(app: Client) -> None:
             return
         await query.answer()
         text, kb = await build_roles_view()
-        await query.message.edit_text(text, reply_markup=kb)
+        await safe_edit_text(query.message, text, reply_markup=kb)
 
     @app.on_callback_query(filters.regex(r"^adm:role:(add|rm|edit)(?::(\w+))?$"))
     async def cb_admin_role_action(client: Client, query: CallbackQuery) -> None:
@@ -179,7 +179,8 @@ def register_admin_dashboard(app: Client) -> None:
                 await query.answer("Admin not found.", show_alert=True)
                 return
             await query.answer()
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 f"🛡️ <b>PERMISSIONS FOR</b> <code>{uid}</code> (<b>{adm.get('role')}</b>)",
                 reply_markup=_admin_perm_keyboard(adm),
             )
@@ -204,4 +205,4 @@ def register_admin_dashboard(app: Client) -> None:
         adm = await db.update_admin_permissions(uid, perms)
         await query.answer(f"{PERM_LABELS[perm_key]}: {'ON' if perms[perm_key] else 'OFF'}")
         if adm:
-            await query.message.edit_reply_markup(_admin_perm_keyboard(adm))
+            await safe_edit_reply_markup(query.message, _admin_perm_keyboard(adm))

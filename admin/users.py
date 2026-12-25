@@ -8,9 +8,9 @@ from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from database import db
-from handlers.state import set_awaiting_input
+from handlers.state import prompt_reply_markup, set_awaiting_input
 from keyboards.admin import admin_user_detail_keyboard, admin_users_keyboard
-from utils.formatting import escape_html, format_bytes, format_datetime
+from utils.formatting import escape_html, format_bytes, format_datetime, safe_edit_text
 from utils.permissions import has_admin_permission
 
 
@@ -41,7 +41,7 @@ def format_user_detail_text(user_doc: dict, usage: dict) -> str:
 def register_admin_users(app: Client) -> None:
     @app.on_message(filters.command("users"))
     async def cmd_users(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "manage_users"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "manage_users"):
             await message.reply_text("⛔ Permission denied.")
             return
         total = await db.count_users({})
@@ -59,7 +59,8 @@ def register_admin_users(app: Client) -> None:
         total = await db.count_users({})
         banned = await db.count_users({"banned": True})
         await query.answer()
-        await query.message.edit_text(
+        await safe_edit_text(
+            query.message,
             f"👥 <b>USER MANAGEMENT</b>\n\nTotal Registered: <b>{total}</b> | Banned: <b>{banned}</b>",
             reply_markup=admin_users_keyboard(),
         )
@@ -79,7 +80,10 @@ def register_admin_users(app: Client) -> None:
                 {"kind": "adm_usr_search", "msg_id": query.message.id},
             )
             await query.answer()
-            await query.message.reply_text("🔍 Send the Telegram User ID to inspect: (or /cancel_input)")
+            await query.message.reply_text(
+                "🔍 Send the Telegram User ID to inspect: (or /cancel_input)",
+                reply_markup=prompt_reply_markup(query.message),
+            )
             return
 
         if action in {"list", "banned"}:
@@ -105,7 +109,8 @@ def register_admin_users(app: Client) -> None:
                 rows.append(nav)
             rows.append([InlineKeyboardButton("⬅️ Back", callback_data="adm:users")])
             await query.answer()
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 f"📋 <b>{'BANNED' if action == 'banned' else 'RECENT'} USERS (Page {page+1})</b>",
                 reply_markup=InlineKeyboardMarkup(rows),
             )
@@ -119,7 +124,8 @@ def register_admin_users(app: Client) -> None:
                 return
             usage = await db.get_daily_usage(uid)
             await query.answer()
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 format_user_detail_text(doc, usage),
                 reply_markup=admin_user_detail_keyboard(doc),
             )
@@ -132,7 +138,8 @@ def register_admin_users(app: Client) -> None:
                 return
             usage = await db.get_daily_usage(uid)
             await query.answer(f"User {'banned' if action == 'ban' else 'unbanned'}.")
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 format_user_detail_text(doc, usage),
                 reply_markup=admin_user_detail_keyboard(doc),
             )
@@ -155,7 +162,8 @@ def register_admin_users(app: Client) -> None:
                 return
             usage = await db.get_daily_usage(uid)
             await query.answer("Membership updated ✓")
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 format_user_detail_text(doc, usage),
                 reply_markup=admin_user_detail_keyboard(doc),
             )
@@ -172,7 +180,8 @@ def register_admin_users(app: Client) -> None:
             )
             await query.answer()
             await query.message.reply_text(
-                f"⏳ Send number of premium days for <code>{uid}</code> (0 = permanent, /cancel_input to abort):"
+                f"⏳ Send number of premium days for <code>{uid}</code> (0 = permanent, /cancel_input to abort):",
+                reply_markup=prompt_reply_markup(query.message),
             )
             return
 
@@ -182,7 +191,8 @@ def register_admin_users(app: Client) -> None:
             usage = await db.get_daily_usage(uid)
             await query.answer("Daily quota reset ✓", show_alert=True)
             if doc:
-                await query.message.edit_text(
+                await safe_edit_text(
+                    query.message,
                     format_user_detail_text(doc, usage),
                     reply_markup=admin_user_detail_keyboard(doc),
                 )
@@ -199,7 +209,8 @@ def register_admin_users(app: Client) -> None:
                     f"<code>{escape_html(j.get('file_name', 'media'))}</code>"
                 )
             await query.answer()
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 "\n".join(lines),
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton("⬅️ Back to User", callback_data=f"adm:usr:view:{uid}")]]

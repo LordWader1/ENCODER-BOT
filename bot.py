@@ -5,7 +5,26 @@ Main application entrypoint for the Advanced Telegram Video Encoder & Compressor
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
+
+# Limit glibc heap arenas before importing native extensions / launching FFmpeg
+os.environ.setdefault("MALLOC_ARENA_MAX", "2")
+
+# Activate C/Rust MTProto crypto acceleration before importing Pyrogram/Pyrofork
+from utils.crypto_accel import ensure_tgcrypto_accelerated  # noqa: E402
+
+_CRYPTO_BACKEND = ensure_tgcrypto_accelerated()
+
+try:
+    import dns.resolver  # type: ignore
+
+    _res = dns.resolver.get_default_resolver()
+    for _ns in ("8.8.8.8", "1.1.1.1"):
+        if _ns not in _res.nameservers:
+            _res.nameservers.append(_ns)
+except Exception:
+    pass
 
 from pyrogram import Client, idle
 from pyrogram.enums import ParseMode
@@ -41,14 +60,18 @@ from handlers.start import register_start_handlers
 from handlers.status import register_status_handlers
 from handlers.subtitles import register_subtitle_handlers
 from handlers.watermark import register_watermark_handlers
-from services.cleanup import cleanup_stale_temp_dirs
+from services.cleanup import cleanup_stale_temp_dirs, get_memory_profile
 from services.ffmpeg import detect_hardware_encoders, is_ffmpeg_available
 from services.ffprobe import is_ffprobe_available
+from services.pyro_speed import apply_pyro_speed_patches
 from services.queue import queue_manager
 from utils.logger import logger
 
 
 def create_bot_client() -> Client:
+    mem = get_memory_profile()
+    workers = 4 if mem.is_strict_low_memory else max(12, config.BOT_WORKERS)
+    max_tx = 8 if mem.is_strict_low_memory else max(8, config.MAX_CONCURRENT_TRANSMISSIONS)
     return Client(
         name="video_encoder_bot",
         api_id=config.API_ID,
@@ -56,7 +79,12 @@ def create_bot_client() -> Client:
         bot_token=config.BOT_TOKEN,
         parse_mode=ParseMode.HTML,
         workdir=config.TEMP_DIR,
-        workers=max(8, config.BOT_WORKERS),
+        workers=workers,
+        max_concurrent_transmissions=max_tx,
+        sleep_threshold=max(10, config.PYROFORK_SLEEP_THRESHOLD),
+        ipv6=config.PYROFORK_IPV6,
+        max_message_cache_size=250,
+        max_business_user_connection_cache_size=100,
     )
 
 
@@ -102,11 +130,13 @@ async def _set_commands(app: Client) -> None:
         BotCommand("batch", "Batch process multiple videos/URLs"),
         BotCommand("merge", "Merge multiple videos into one file"),
         BotCommand("af", "Rearrange & select audio tracks"),
+        BotCommand("crf", "Set custom CRF value (e.g. /crf 45)"),
         BotCommand("settings", "Personal encoding preferences"),
         BotCommand("mystats", "Daily quota & membership status"),
         BotCommand("status", "Server CPU, RAM, Disk & queue status"),
         BotCommand("queue", "View active & pending encoding queue"),
         BotCommand("cancel", "Cancel an active or queued job"),
+        BotCommand("cancelall", "Cancel all your running & queued jobs"),
         BotCommand("speedtest", "Run server speedtest"),
         BotCommand("id", "Display user, chat & group IDs"),
         BotCommand("groupinfo", "Display group authorization & permissions"),
@@ -136,6 +166,13 @@ async def main() -> None:
         logger.info("FFmpeg & FFprobe detected. HW encoders: %s", hw or "None")
 
     await db.connect()
+
+    patched = apply_pyro_speed_patches()
+    logger.info(
+        "MTProto crypto backend: %s | Parallel transfer patch: %s",
+        _CRYPTO_BACKEND,
+        "enabled" if patched else "already active",
+    )
 
     app = create_bot_client()
     register_all_handlers(app)

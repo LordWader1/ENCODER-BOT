@@ -12,6 +12,7 @@ import os
 import shutil
 from typing import Any, Dict, List, Optional, Tuple
 
+from services.cleanup import get_memory_profile
 from services.ffprobe import MediaInfo
 from utils.logger import logger
 from utils.validators import validate_custom_ffmpeg_params, validate_custom_resolution
@@ -59,17 +60,78 @@ HW_ENCODER_CANDIDATES = {
     "libsvtav1": ["av1_nvenc", "av1_qsv", "av1_vaapi"],
 }
 
+AV1_CODECS = {"libsvtav1", "libaom-av1", "librav1e"}
+DEFAULT_AV1_CRF = 45
+DEFAULT_AV1_PRESET = "6"
+
 AV1_SVT_PRESET_MAP: Dict[str, str] = {
-    "ultrafast": "12",
-    "superfast": "10",
-    "veryfast": "9",
-    "faster": "8",
-    "fast": "7",
-    "medium": "6",
+    "ultrafast": "8",
+    "superfast": "8",
+    "veryfast": "7",
+    "faster": "7",
+    "fast": "6",
+    "medium": "5",
     "slow": "4",
     "slower": "3",
     "veryslow": "2",
 }
+
+SVT_TO_STANDARD_PRESET_MAP: Dict[str, str] = {
+    "13": "ultrafast",
+    "12": "ultrafast",
+    "11": "ultrafast",
+    "10": "ultrafast",
+    "9": "superfast",
+    "8": "veryfast",
+    "7": "faster",
+    "6": "fast",
+    "5": "medium",
+    "4": "slow",
+    "3": "slower",
+    "2": "veryslow",
+    "1": "veryslow",
+    "0": "veryslow",
+}
+
+
+def resolve_svtav1_preset(preset: Any, default: str = DEFAULT_AV1_PRESET) -> str:
+    """Resolves either numeric (0-13) or named preset strings into an SVT-AV1 preset number."""
+    raw = str(preset if preset is not None else "").strip().lower()
+    if raw.isdigit() and 0 <= int(raw) <= 13:
+        return str(int(raw))
+    return AV1_SVT_PRESET_MAP.get(raw, default)
+
+
+def resolve_standard_preset(preset: Any, default: str = "medium") -> str:
+    """Resolves named or numeric presets into a valid libx264/libx265 preset name."""
+    raw = str(preset if preset is not None else "").strip().lower()
+    if raw in VIDEO_PRESETS:
+        return raw
+    if raw in SVT_TO_STANDARD_PRESET_MAP:
+        return SVT_TO_STANDARD_PRESET_MAP[raw]
+    return default
+
+CODEC_ALIASES: Dict[str, str] = {
+    "av1": "libsvtav1",
+    "svtav1": "libsvtav1",
+    "libsvtav1": "libsvtav1",
+    "libaom-av1": "libaom-av1",
+    "aom": "libaom-av1",
+    "librav1e": "librav1e",
+    "rav1e": "librav1e",
+    "h264": "libx264",
+    "x264": "libx264",
+    "libx264": "libx264",
+    "h265": "libx265",
+    "hevc": "libx265",
+    "x265": "libx265",
+    "libx265": "libx265",
+}
+
+
+def normalize_video_codec(codec: str | None) -> str:
+    raw = str(codec or "libx264").strip().lower()
+    return CODEC_ALIASES.get(raw, "libx264")
 
 AV1_AOM_CPU_USED_MAP: Dict[str, str] = {
     "ultrafast": "8",
@@ -91,10 +153,39 @@ def is_ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
+async def _probe_hw_encoder_usable(hw_encoder: str) -> bool:
+    """Runs a tiny 1-frame null encode to ensure the GPU/driver actually supports `hw_encoder`."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=256x256:d=0.1",
+            "-frames:v",
+            "1",
+            "-c:v",
+            hw_encoder,
+            "-f",
+            "null",
+            "-",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
 async def detect_hardware_encoders(force_refresh: bool = False) -> Dict[str, str]:
     """
-    Probes `ffmpeg -hide_banner -encoders` to discover available hardware video encoders.
-    Returns a mapping from software codec ('libx264', 'libx265') to preferred HW encoder.
+    Probes `ffmpeg -hide_banner -encoders` and tests candidates with a 1-frame null encode
+    so only hardware encoders backed by working GPU drivers are reported/used.
     """
     global _DETECTED_HW_ENCODERS
     if _DETECTED_HW_ENCODERS is not None and not force_refresh:
@@ -118,8 +209,9 @@ async def detect_hardware_encoders(force_refresh: bool = False) -> Dict[str, str
         for sw_codec, candidates in HW_ENCODER_CANDIDATES.items():
             for hw in candidates:
                 if f" {hw} " in output or f"\n {hw}" in output:
-                    detected[sw_codec] = hw
-                    break
+                    if await _probe_hw_encoder_usable(hw):
+                        detected[sw_codec] = hw
+                        break
     except Exception as exc:
         logger.debug("HW encoder detection failed: %s", exc)
 
@@ -159,13 +251,19 @@ async def detect_av1_sw_encoder(force_refresh: bool = False) -> str:
 def default_encoding_settings(user_settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     us = user_settings or {}
     wm = copy.deepcopy(us.get("watermark_pref") or {})
+    v_codec = normalize_video_codec(us.get("default_codec", "libx264"))
+    is_av1 = v_codec in AV1_CODECS
+    default_crf = int(us.get("default_crf", DEFAULT_AV1_CRF if is_av1 else 23))
+    default_preset = str(
+        us.get("default_preset") or (DEFAULT_AV1_PRESET if v_codec == "libsvtav1" else "medium")
+    )
     return {
         "video_codec": us.get("default_codec", "libx264"),
         "output_format": us.get("default_format", "mp4"),
         "rate_mode": "crf",  # crf | cbr | vbr
-        "crf": int(us.get("default_crf", 23)),
+        "crf": default_crf,
         "video_bitrate": "1500k",
-        "preset": us.get("default_preset", "medium"),
+        "preset": default_preset,
         "bit_depth": 8,  # 8 | 10
         "pix_fmt": "",  # auto based on bit_depth unless overridden
         "resolution": us.get("default_resolution", "original"),
@@ -272,7 +370,8 @@ def estimate_output_size_bytes(media: MediaInfo, settings: Dict[str, Any]) -> in
 
     # CRF factor (~23 baseline -> ~0.65x of raw/high-bitrate source; +/- 12% per CRF step)
     crf_factor = 0.65 * (0.89 ** (crf - 23))
-    codec_factor = {"libx265": 0.72, "libsvtav1": 0.56, "libaom-av1": 0.56}.get(codec, 1.0)
+    codec_norm = normalize_video_codec(codec)
+    codec_factor = {"libx265": 0.72, "libsvtav1": 0.56, "libaom-av1": 0.56, "librav1e": 0.58}.get(codec_norm, 1.0)
     est_video_bps = max(120_000, base_video_bps * res_factor * crf_factor * codec_factor)
     return int(((est_video_bps + audio_bps) / 8.0) * media.duration)
 
@@ -291,12 +390,15 @@ def _escape_ffmpeg_filter_value(val: str) -> str:
 
 def _build_scale_filter(media: MediaInfo, settings: Dict[str, Any]) -> Optional[str]:
     res = settings.get("resolution", "original")
+    has_odd_dims = (media.width > 0 and media.width % 2 != 0) or (
+        media.height > 0 and media.height % 2 != 0
+    )
     if res == "original":
-        return None
+        return "pad=ceil(iw/2)*2:ceil(ih/2)*2" if has_odd_dims else None
     if res == "custom":
         parsed = validate_custom_resolution(settings.get("custom_resolution", ""))
         if not parsed:
-            return None
+            return "pad=ceil(iw/2)*2:ceil(ih/2)*2" if has_odd_dims else None
         tw, th = parsed
         # Avoid upscaling while preserving aspect ratio and even dimensions
         return (
@@ -307,10 +409,12 @@ def _build_scale_filter(media: MediaInfo, settings: Dict[str, Any]) -> Optional[
     if res in RESOLUTION_HEIGHTS:
         target_h = RESOLUTION_HEIGHTS[res]
         if media.height and media.height <= target_h:
-            # Never upscale
-            return None
-        return f"scale=-2:'min({target_h},ih)'"
-    return None
+            # Never upscale, but keep even dimensions for SVT-AV1 / x264 / x265
+            return "pad=ceil(iw/2)*2:ceil(ih/2)*2" if has_odd_dims else None
+        if media.height and media.height > target_h:
+            return f"scale=-2:'min({target_h},ih)'"
+        return f"scale=-2:'trunc(min({target_h},ih)/2)*2'"
+    return "pad=ceil(iw/2)*2:ceil(ih/2)*2" if has_odd_dims else None
 
 
 def _build_position_expr(position: str, margin: int, moving: bool) -> Tuple[str, str]:
@@ -361,12 +465,47 @@ def resolve_selected_subtitle(media: MediaInfo, settings: Dict[str, Any]) -> Opt
     return None
 
 
+def _append_low_memory_flags(
+    cmd: List[str],
+    v_codec: str,
+    extra_tokens: List[str] | None = None,
+    apply_codec_mem_params: bool = True,
+) -> None:
+    """
+    Caps FFmpeg thread pools, filter threads, and encoder lookahead buffers on low-RAM
+    containers (e.g. Heroku 512MB/1024MB dynos) to prevent R14/R15 memory crashes.
+    """
+    mem = get_memory_profile()
+    tokens = set(extra_tokens or [])
+
+    if mem.recommended_threads > 0 and "-threads" not in tokens and "-threads" not in cmd:
+        cmd.extend(["-threads", str(mem.recommended_threads)])
+    if mem.is_low_memory and "-filter_threads" not in tokens and "-filter_threads" not in cmd:
+        cmd.extend(["-filter_threads", "1", "-filter_complex_threads", "1"])
+
+    if not apply_codec_mem_params or not mem.is_low_memory:
+        return
+
+    if v_codec == "libsvtav1" and "-svtav1-params" not in tokens:
+        lp = 1 if mem.is_strict_low_memory else 2
+        la = 4 if mem.is_strict_low_memory else 8
+        cmd.extend(["-svtav1-params", f"lp={lp}:lookahead={la}"])
+    elif v_codec == "libx265" and "-x265-params" not in tokens:
+        if mem.is_strict_low_memory:
+            cmd.extend(["-x265-params", "pools=1:frame-threads=1:rc-lookahead=10"])
+        else:
+            cmd.extend(["-x265-params", "pools=2:frame-threads=2:rc-lookahead=15"])
+    elif v_codec == "libx264" and "-rc-lookahead" not in tokens:
+        cmd.extend(["-rc-lookahead", "15"])
+
+
 def build_ffmpeg_command(
     input_path: str,
     output_path: str,
     media: MediaInfo,
     settings: Dict[str, Any],
     hw_encoder: Optional[str] = None,
+    apply_codec_mem_params: bool = True,
 ) -> List[str]:
     """
     Constructs a full, validated FFmpeg command argument list.
@@ -438,8 +577,13 @@ def build_ffmpeg_command(
         moving = bool(wm.get("moving", False))
         x_expr, y_expr = _build_position_expr(wm.get("position", "bottom_right"), margin, moving)
         enable_expr = _build_enable_expr(float(wm.get("start_sec", 0)), float(wm.get("end_sec", 0)))
+        fontfile_opt = ""
+        if os.name == "nt":
+            win_font = "C:\\Windows\\Fonts\\arial.ttf"
+            if os.path.exists(win_font):
+                fontfile_opt = f"fontfile='{_escape_ffmpeg_filter_value(win_font)}':"
         vf_parts.append(
-            f"drawtext=text='{text_esc}':fontsize={font_size}:"
+            f"drawtext={fontfile_opt}text='{text_esc}':expansion=none:fontsize={font_size}:"
             f"fontcolor=white@{opacity:.2f}:shadowcolor=black@{opacity * 0.7:.2f}:"
             f"shadowx=2:shadowy=2:x={x_expr}:y={y_expr}{enable_expr}"
         )
@@ -467,12 +611,30 @@ def build_ffmpeg_command(
             cmd.extend(["-vf", ",".join(vf_parts)])
 
     # Audio stream mapping (/af rearrangement & removal)
+    out_fmt = str(settings.get("output_format", "mp4")).lower()
     audio_codec_key = settings.get("audio_codec", "aac")
     audio_ffmpeg_codec = AUDIO_CODEC_MAP.get(audio_codec_key, "aac")
 
     selected_audio_orders: List[int] = list(settings.get("audio_track_order") or [])
     if not selected_audio_orders and media.audio_streams:
         selected_audio_orders = [s.audio_order for s in media.audio_streams]
+
+    # Auto-resolve container/audio codec incompatibilities so muxers never crash
+    if out_fmt == "avi" and audio_ffmpeg_codec in {"libopus", "flac"}:
+        audio_ffmpeg_codec = "libmp3lame"
+    elif audio_ffmpeg_codec == "copy" and media.audio_streams and selected_audio_orders:
+        selected_codecs = {
+            s.codec.lower()
+            for s in media.audio_streams
+            if s.audio_order in selected_audio_orders
+        }
+        if out_fmt == "avi" and (selected_codecs & {"opus", "flac", "vorbis", "dts", "truehd", "mlp"}):
+            audio_ffmpeg_codec = "libmp3lame"
+        elif out_fmt == "mp4" and any(
+            c in {"vorbis", "dts", "truehd", "mlp"} or c.startswith("pcm_")
+            for c in selected_codecs
+        ):
+            audio_ffmpeg_codec = "aac"
 
     if audio_ffmpeg_codec == "none" or not selected_audio_orders:
         cmd.append("-an")
@@ -512,7 +674,6 @@ def build_ffmpeg_command(
             cmd.extend([f"-disposition:a:{out_a_idx}", disp])
 
     # Soft subtitle mapping
-    out_fmt = str(settings.get("output_format", "mp4")).lower()
     if out_fmt == "mp4" and audio_ffmpeg_codec == "flac":
         cmd.extend(["-strict", "-2"])
     if sub_mode == "copy" and out_fmt != "avi":
@@ -529,7 +690,12 @@ def build_ffmpeg_command(
                     cmd.append("-sn")
                 else:
                     cmd.extend(["-map", f"0:s:{sel_sub}?"])
-                    sub_codec = "mov_text" if out_fmt == "mp4" else "copy"
+                    if out_fmt == "mp4":
+                        sub_codec = "mov_text"
+                    elif out_fmt == "mkv" and st_sub.codec.lower() == "mov_text":
+                        sub_codec = "srt"
+                    else:
+                        sub_codec = "copy"
                     cmd.extend(["-c:s", sub_codec])
                     if settings.get("force_subtitle"):
                         cmd.extend(["-disposition:s:0", "default+forced"])
@@ -544,16 +710,15 @@ def build_ffmpeg_command(
                         cmd.append("-sn")
                 else:
                     cmd.extend(["-map", "0:s?"])
-                    cmd.extend(["-c:s", "copy"])
+                    has_mov_text = any(s.codec.lower() == "mov_text" for s in media.subtitle_streams)
+                    cmd.extend(["-c:s", "srt" if (out_fmt == "mkv" and has_mov_text) else "copy"])
         else:
             cmd.append("-sn")
     else:
         cmd.append("-sn")
 
     # Video codec & quality options
-    sw_codec = settings.get("video_codec", "libx264")
-    if sw_codec not in {"libx264", "libx265", "libsvtav1", "libaom-av1", "librav1e"}:
-        sw_codec = "libx264"
+    sw_codec = normalize_video_codec(settings.get("video_codec", "libx264"))
     v_codec = hw_encoder if hw_encoder else sw_codec
     cmd.extend(["-c:v", v_codec])
 
@@ -564,10 +729,9 @@ def build_ffmpeg_command(
     cmd.extend(["-pix_fmt", pix_fmt])
 
     rate_mode = settings.get("rate_mode", "crf")
-    crf = max(0, min(63 if v_codec in {"libsvtav1", "libaom-av1"} else 51, int(settings.get("crf", 23))))
-    preset = str(settings.get("preset", "medium"))
-    if preset not in VIDEO_PRESETS:
-        preset = "medium"
+    crf = max(0, min(63 if v_codec in AV1_CODECS else 51, int(settings.get("crf", DEFAULT_AV1_CRF if v_codec in AV1_CODECS else 23))))
+    raw_preset = str(settings.get("preset", DEFAULT_AV1_PRESET if v_codec == "libsvtav1" else "medium"))
+    preset = resolve_standard_preset(raw_preset)
 
     if hw_encoder:
         if "nvenc" in hw_encoder:
@@ -579,16 +743,15 @@ def build_ffmpeg_command(
         else:
             cmd.extend(["-b:v", str(settings.get("video_bitrate", "2000k"))])
     elif v_codec == "libsvtav1":
-        cmd.extend(["-preset", AV1_SVT_PRESET_MAP.get(preset, "6")])
+        svt_preset = resolve_svtav1_preset(raw_preset, default=DEFAULT_AV1_PRESET)
+        cmd.extend(["-preset", svt_preset])
         if rate_mode == "crf":
             cmd.extend(["-crf", str(crf)])
-        elif rate_mode == "cbr":
-            vb = str(settings.get("video_bitrate", "1500k"))
-            cmd.extend(["-b:v", vb, "-maxrate", vb, "-bufsize", "3000k"])
         else:
+            # SVT-AV1 random-access mode does not support -maxrate/-bufsize with -b:v (CBR); use VBR target bitrate
             cmd.extend(["-b:v", str(settings.get("video_bitrate", "1500k"))])
     elif v_codec == "libaom-av1":
-        cmd.extend(["-cpu-used", AV1_AOM_CPU_USED_MAP.get(preset, "4")])
+        cmd.extend(["-cpu-used", AV1_AOM_CPU_USED_MAP.get(preset, "4"), "-row-mt", "1"])
         if rate_mode == "crf":
             cmd.extend(["-crf", str(crf), "-b:v", "0"])
         elif rate_mode == "cbr":
@@ -618,6 +781,10 @@ def build_ffmpeg_command(
         if tune:
             cmd.extend(["-tune", tune])
         profile = str(settings.get("profile") or "").strip()
+        if v_codec == "libx264" and "10" in pix_fmt and profile in {"baseline", "main", "high"}:
+            profile = "high10"
+        elif v_codec == "libx265" and "10" in pix_fmt and profile == "main":
+            profile = "main10"
         if profile:
             cmd.extend(["-profile:v", profile])
         level = str(settings.get("level") or "").strip()
@@ -626,12 +793,22 @@ def build_ffmpeg_command(
 
     # Safe custom parameters
     raw_custom = str(settings.get("custom_params") or "").strip()
+    extra_tokens: List[str] = []
     if raw_custom:
         ok, extra_tokens, err = validate_custom_ffmpeg_params(raw_custom)
         if ok and extra_tokens:
             cmd.extend(extra_tokens)
         else:
+            extra_tokens = []
             logger.warning("Ignoring unsafe custom FFmpeg params: %s", err)
+
+    if not hw_encoder:
+        _append_low_memory_flags(
+            cmd,
+            v_codec,
+            extra_tokens=extra_tokens,
+            apply_codec_mem_params=apply_codec_mem_params,
+        )
 
     # Metadata handling
     if settings.get("remove_metadata"):
@@ -741,6 +918,7 @@ def build_merge_reencode_command(
     medias: List[MediaInfo],
     output_path: str,
     settings: Dict[str, Any],
+    apply_codec_mem_params: bool = True,
 ) -> List[str]:
     """
     Safe re-encoding video merge command normalizing resolution, pixel format, SAR,
@@ -796,21 +974,26 @@ def build_merge_reencode_command(
     else:
         cmd.append("-an")
 
-    v_codec = settings.get("video_codec", "libx264")
-    if v_codec not in {"libx264", "libx265", "libsvtav1", "libaom-av1", "librav1e"}:
-        v_codec = "libx264"
+    v_codec = normalize_video_codec(settings.get("video_codec", "libx264"))
     cmd.extend(["-c:v", v_codec])
 
-    crf = max(0, min(51, int(settings.get("crf", 23))))
-    preset = str(settings.get("preset", "medium"))
+    crf = max(0, min(63 if v_codec in AV1_CODECS else 51, int(settings.get("crf", DEFAULT_AV1_CRF if v_codec in AV1_CODECS else 23))))
+    raw_preset = str(settings.get("preset", DEFAULT_AV1_PRESET if v_codec == "libsvtav1" else "medium"))
+    std_preset = resolve_standard_preset(raw_preset)
     if v_codec == "libsvtav1":
-        cmd.extend(["-preset", AV1_SVT_PRESET_MAP.get(preset, "6"), "-crf", str(crf)])
+        cmd.extend(["-preset", resolve_svtav1_preset(raw_preset, default=DEFAULT_AV1_PRESET), "-crf", str(crf)])
     elif v_codec == "libaom-av1":
-        cmd.extend(["-cpu-used", AV1_AOM_CPU_USED_MAP.get(preset, "4"), "-crf", str(crf), "-b:v", "0"])
+        cmd.extend(["-cpu-used", AV1_AOM_CPU_USED_MAP.get(std_preset, "4"), "-crf", str(crf), "-b:v", "0"])
     elif v_codec == "librav1e":
-        cmd.extend(["-speed", AV1_AOM_CPU_USED_MAP.get(preset, "4"), "-qp", str(min(255, crf * 4))])
+        cmd.extend(["-speed", AV1_AOM_CPU_USED_MAP.get(std_preset, "4"), "-qp", str(min(255, crf * 4))])
     else:
-        cmd.extend(["-preset", preset if preset in VIDEO_PRESETS else "medium", "-crf", str(crf)])
+        cmd.extend(["-preset", std_preset, "-crf", str(crf)])
+
+    _append_low_memory_flags(
+        cmd,
+        v_codec,
+        apply_codec_mem_params=apply_codec_mem_params,
+    )
 
     out_fmt = str(settings.get("output_format", "mp4")).lower()
     if out_fmt == "mp4":

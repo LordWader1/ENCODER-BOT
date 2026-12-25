@@ -14,9 +14,12 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from database import db
 from handlers.state import (
-    INSPECT_CANCEL_EVENTS,
+    cleanup_cancelled_configuring_job,
+    clear_inspect_cancel,
     create_configuring_job,
     get_awaiting_input,
+    pop_configuring_session,
+    register_inspect_cancel,
     render_encoding_view,
 )
 from services.cleanup import check_system_resources, cleanup_job_workspace, get_job_workspace
@@ -26,7 +29,7 @@ from services.group_auth import check_group_access
 from services.progress import ProgressReporter
 from services.queue import generate_job_id, queue_manager
 from services.subscription import enforce_force_subscription
-from utils.formatting import escape_html, format_bytes
+from utils.formatting import escape_html, format_bytes, safe_edit_text
 from utils.limits import get_effective_limits
 from utils.permissions import check_pm_access, check_user_not_banned
 from utils.validators import is_supported_video_filename
@@ -124,7 +127,7 @@ async def initiate_telegram_media_flow(
     job_id = generate_job_id()
     work_dir = get_job_workspace(job_id)
     cancel_ev = asyncio.Event()
-    INSPECT_CANCEL_EVENTS[job_id] = cancel_ev
+    register_inspect_cancel(job_id, user.id, fname, cancel_ev)
     status_msg = await command_msg.reply_text(
         f"⏳ Inspecting media for job <code>{job_id}</code>...",
         reply_markup=InlineKeyboardMarkup(
@@ -147,7 +150,8 @@ async def initiate_telegram_media_flow(
         media_info = await probe_media(local_path)
         if limits.max_duration_sec > 0 and media_info.duration > limits.max_duration_sec:
             cleanup_job_workspace(job_id)
-            await status_msg.edit_text(
+            await safe_edit_text(
+                status_msg,
                 f"❌ Video duration ({int(media_info.duration)}s) exceeds your tier limit "
                 f"({limits.max_duration_sec}s)."
             )
@@ -176,23 +180,24 @@ async def initiate_telegram_media_flow(
                 source_key=source_key,
             )
             if ok:
-                await status_msg.edit_text(f"🚀 Auto-encode queued (<code>{job_id}</code>): {msg_txt}")
+                pop_configuring_session(job_id)
+                await safe_edit_text(status_msg, f"🚀 Auto-encode queued (<code>{job_id}</code>): {msg_txt}")
             else:
-                cleanup_job_workspace(job_id)
-                await status_msg.edit_text(msg_txt)
+                await cleanup_cancelled_configuring_job(job_id)
+                await safe_edit_text(status_msg, msg_txt)
             return
 
         text, kb = await render_encoding_view(job_id, view=initial_view)
-        await status_msg.edit_text(text, reply_markup=kb)
+        await safe_edit_text(status_msg, text, reply_markup=kb)
 
     except (DownloadCancelledError, DownloadSizeExceededError) as exc:
         cleanup_job_workspace(job_id)
-        await status_msg.edit_text(f"❌ {escape_html(str(exc))}")
+        await safe_edit_text(status_msg, f"❌ {escape_html(str(exc))}")
     except Exception as exc:
         cleanup_job_workspace(job_id)
-        await status_msg.edit_text(f"❌ Failed to process media: <code>{escape_html(str(exc)[:300])}</code>")
+        await safe_edit_text(status_msg, f"❌ Failed to process media: <code>{escape_html(str(exc)[:300])}</code>")
     finally:
-        INSPECT_CANCEL_EVENTS.pop(job_id, None)
+        clear_inspect_cancel(job_id)
 
 
 def register_download_handlers(app: Client) -> None:

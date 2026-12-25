@@ -10,7 +10,12 @@ from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery
 
 from database import db
-from handlers.state import get_configuring_session, render_encoding_view, set_awaiting_input
+from handlers.state import (
+    get_configuring_session,
+    prompt_reply_markup,
+    render_encoding_view,
+    set_awaiting_input,
+)
 from utils.limits import get_effective_limits
 from utils.permissions import check_user_not_banned, verify_callback_owner
 
@@ -56,5 +61,6 @@ def register_metadata_handlers(app: Client) -> None:
             await query.answer()
             extra = " (ISO format e.g. <code>2026-01-01T12:00:00Z</code>)" if field == "creation_time" else ""
             await query.message.reply_text(
-                f"🏷️ Send new <b>{field}</b> value{extra} (or <code>clear</code> to empty, /cancel_input to abort):"
+                f"🏷️ Send new <b>{field}</b> value{extra} (or <code>clear</code> to empty, /cancel_input to abort):",
+                reply_markup=prompt_reply_markup(query.message),
             )

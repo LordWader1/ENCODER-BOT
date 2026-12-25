@@ -11,7 +11,12 @@ from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery
 
 from database import db
-from handlers.state import get_configuring_session, render_encoding_view, set_awaiting_input
+from handlers.state import (
+    get_configuring_session,
+    prompt_reply_markup,
+    render_encoding_view,
+    set_awaiting_input,
+)
 from services.cleanup import get_job_workspace
 from services.ffmpeg import extract_subtitle_stream
 from services.ffprobe import MediaInfo
@@ -81,7 +86,10 @@ def register_subtitle_handlers(app: Client) -> None:
                 {"kind": "enc", "job_id": job_id, "field": "preferred_sub_lang", "msg_id": query.message.id, "view": "subtitles"},
             )
             await query.answer()
-            await query.message.reply_text("✏️ Send preferred subtitle language code (e.g. <code>eng</code>, <code>spa</code>): (or /cancel_input)")
+            await query.message.reply_text(
+                "✏️ Send preferred subtitle language code (e.g. <code>eng</code>, <code>spa</code>): (or /cancel_input)",
+                reply_markup=prompt_reply_markup(query.message),
+            )
             return
         elif action == "askfs":
             await set_awaiting_input(
@@ -90,7 +98,10 @@ def register_subtitle_handlers(app: Client) -> None:
                 {"kind": "enc", "job_id": job_id, "field": "sub_font_size", "msg_id": query.message.id, "view": "subtitles"},
             )
             await query.answer()
-            await query.message.reply_text("✏️ Send subtitle font size (12–60, e.g. <code>24</code>): (or /cancel_input)")
+            await query.message.reply_text(
+                "✏️ Send subtitle font size (12–60, e.g. <code>24</code>): (or /cancel_input)",
+                reply_markup=prompt_reply_markup(query.message),
+            )
             return
         elif action == "askext":
             await set_awaiting_input(
@@ -99,7 +110,10 @@ def register_subtitle_handlers(app: Client) -> None:
                 {"kind": "ext_sub", "job_id": job_id, "msg_id": query.message.id, "view": "subtitles"},
             )
             await query.answer()
-            await query.message.reply_text("📎 Upload an external subtitle file (.srt, .ass, .ssa, .vtt): (or /cancel_input)")
+            await query.message.reply_text(
+                "📎 Upload an external subtitle file (.srt, .ass, .ssa, .vtt): (or /cancel_input)",
+                reply_markup=prompt_reply_markup(query.message),
+            )
             return
 
         text, kb = await render_encoding_view(job_id, view="subtitles")

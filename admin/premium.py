@@ -8,8 +8,8 @@ from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 from database import db
-from handlers.state import set_awaiting_input
-from utils.formatting import escape_html, format_datetime
+from handlers.state import prompt_reply_markup, set_awaiting_input
+from utils.formatting import escape_html, format_datetime, safe_edit_text
 from utils.permissions import has_admin_permission
 
 
@@ -40,7 +40,7 @@ def register_admin_premium(app: Client) -> None:
             ]
         )
         await query.answer()
-        await query.message.edit_text("\n".join(lines), reply_markup=kb)
+        await safe_edit_text(query.message, "\n".join(lines), reply_markup=kb)
 
     @app.on_callback_query(filters.regex(r"^adm:prem:(add|rm)$"))
     async def cb_premium_action(client: Client, query: CallbackQuery) -> None:
@@ -56,7 +56,8 @@ def register_admin_premium(app: Client) -> None:
             )
             await query.answer()
             await query.message.reply_text(
-                "💎 Send <code>user_id days</code> (e.g. <code>123456789 30</code>, or <code>123456789 0</code> for permanent): (or /cancel_input)"
+                "💎 Send <code>user_id days</code> (e.g. <code>123456789 30</code>, or <code>123456789 0</code> for permanent): (or /cancel_input)",
+                reply_markup=prompt_reply_markup(query.message),
             )
         else:
             await set_awaiting_input(
@@ -65,4 +66,7 @@ def register_admin_premium(app: Client) -> None:
                 {"kind": "adm_prem_revoke", "msg_id": query.message.id},
             )
             await query.answer()
-            await query.message.reply_text("✏️ Send the User ID to remove premium from: (or /cancel_input)")
+            await query.message.reply_text(
+                "✏️ Send the User ID to remove premium from: (or /cancel_input)",
+                reply_markup=prompt_reply_markup(query.message),
+            )

@@ -10,7 +10,13 @@ from typing import Any, Dict, List
 
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from services.ffmpeg import VIDEO_PRESETS
+from services.ffmpeg import (
+    AV1_CODECS,
+    VIDEO_PRESETS,
+    normalize_video_codec,
+    resolve_standard_preset,
+    resolve_svtav1_preset,
+)
 from services.ffprobe import MediaInfo
 from utils.limits import EffectiveLimits
 
@@ -26,11 +32,12 @@ def encoding_main_keyboard(
     is_group: bool = False,
     delivery_mode: str = "chat",
 ) -> InlineKeyboardMarkup:
-    codec = settings.get("video_codec", "libx264")
+    codec = normalize_video_codec(settings.get("video_codec", "libx264"))
+    is_av1 = codec in AV1_CODECS
     fmt = settings.get("output_format", "mp4")
-    crf = int(settings.get("crf", 23))
+    crf = int(settings.get("crf", 45 if is_av1 else 23))
     rate_mode = settings.get("rate_mode", "crf")
-    preset = settings.get("preset", "medium")
+    preset = str(settings.get("preset", "6" if codec == "libsvtav1" else "medium"))
     res = settings.get("resolution", "original")
     acodec = settings.get("audio_codec", "aac")
 
@@ -63,36 +70,46 @@ def encoding_main_keyboard(
         rows.append(fmt_btns)
 
     # Quality row
+    crf_choices = (35, 45, 50) if is_av1 else (18, 23, 28)
+    is_custom_crf = rate_mode == "crf" and crf not in set(crf_choices)
+    custom_label = f"Custom ({crf})" if is_custom_crf else "Custom"
     rows.append(
         [
             InlineKeyboardButton(
-                _mark("CRF 18", rate_mode == "crf" and crf == 18),
-                callback_data=f"enc:crf:{job_id}:18",
-            ),
+                _mark(f"CRF {c}", rate_mode == "crf" and crf == c),
+                callback_data=f"enc:crf:{job_id}:{c}",
+            )
+            for c in crf_choices
+        ]
+        + [
             InlineKeyboardButton(
-                _mark("CRF 23", rate_mode == "crf" and crf == 23),
-                callback_data=f"enc:crf:{job_id}:23",
-            ),
-            InlineKeyboardButton(
-                _mark("CRF 28", rate_mode == "crf" and crf == 28),
-                callback_data=f"enc:crf:{job_id}:28",
-            ),
-            InlineKeyboardButton(
-                _mark("Custom", rate_mode == "crf" and crf not in {18, 23, 28}),
+                _mark(custom_label, is_custom_crf),
                 callback_data=f"enc:askcrf:{job_id}",
-            ),
+            )
         ]
     )
 
     # Preset row
-    rows.append(
-        [
-            InlineKeyboardButton(_mark("Fast", preset == "fast"), callback_data=f"enc:pre:{job_id}:fast"),
-            InlineKeyboardButton(_mark("Medium", preset == "medium"), callback_data=f"enc:pre:{job_id}:medium"),
-            InlineKeyboardButton(_mark("Slow", preset == "slow"), callback_data=f"enc:pre:{job_id}:slow"),
-            InlineKeyboardButton("All Presets", callback_data=f"enc:premenu:{job_id}"),
-        ]
-    )
+    if codec == "libsvtav1":
+        svt_pre = resolve_svtav1_preset(preset)
+        rows.append(
+            [
+                InlineKeyboardButton(_mark("Preset 4", svt_pre == "4"), callback_data=f"enc:pre:{job_id}:4"),
+                InlineKeyboardButton(_mark("Preset 6", svt_pre == "6"), callback_data=f"enc:pre:{job_id}:6"),
+                InlineKeyboardButton(_mark("Preset 8", svt_pre == "8"), callback_data=f"enc:pre:{job_id}:8"),
+                InlineKeyboardButton("All Presets", callback_data=f"enc:premenu:{job_id}"),
+            ]
+        )
+    else:
+        std_pre = resolve_standard_preset(preset)
+        rows.append(
+            [
+                InlineKeyboardButton(_mark("Fast", std_pre == "fast"), callback_data=f"enc:pre:{job_id}:fast"),
+                InlineKeyboardButton(_mark("Medium", std_pre == "medium"), callback_data=f"enc:pre:{job_id}:medium"),
+                InlineKeyboardButton(_mark("Slow", std_pre == "slow"), callback_data=f"enc:pre:{job_id}:slow"),
+                InlineKeyboardButton("All Presets", callback_data=f"enc:premenu:{job_id}"),
+            ]
+        )
 
     # Resolution rows
     res_pool = ["original", "1080p", "720p", "540p", "480p", "360p"]
@@ -186,19 +203,46 @@ def encoding_main_keyboard(
     return InlineKeyboardMarkup(rows)
 
 
-def presets_keyboard(job_id: str, current_preset: str) -> InlineKeyboardMarkup:
+def presets_keyboard(job_id: str, current_preset: str, video_codec: str = "libx264") -> InlineKeyboardMarkup:
+    norm_codec = normalize_video_codec(video_codec)
     rows = []
-    for i in range(0, len(VIDEO_PRESETS), 3):
-        chunk = VIDEO_PRESETS[i : i + 3]
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    _mark(p.title(), p == current_preset),
-                    callback_data=f"enc:pre:{job_id}:{p}",
-                )
-                for p in chunk
-            ]
-        )
+    if norm_codec == "libsvtav1":
+        svt_pre = resolve_svtav1_preset(current_preset)
+        svt_choices = [
+            ("2", "2 (VerySlow)"),
+            ("3", "3 (Slower)"),
+            ("4", "4 (Slow)"),
+            ("5", "5 (Medium)"),
+            ("6", "6 (Fast)"),
+            ("7", "7 (Faster)"),
+            ("8", "8 (VeryFast)"),
+            ("9", "9 (SuperFast)"),
+            ("10", "10 (UltraFast)"),
+        ]
+        for i in range(0, len(svt_choices), 3):
+            chunk = svt_choices[i : i + 3]
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        _mark(label, p == svt_pre),
+                        callback_data=f"enc:pre:{job_id}:{p}",
+                    )
+                    for p, label in chunk
+                ]
+            )
+    else:
+        std_pre = resolve_standard_preset(current_preset)
+        for i in range(0, len(VIDEO_PRESETS), 3):
+            chunk = VIDEO_PRESETS[i : i + 3]
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        _mark(p.title(), p == std_pre),
+                        callback_data=f"enc:pre:{job_id}:{p}",
+                    )
+                    for p in chunk
+                ]
+            )
     rows.append([InlineKeyboardButton("⬅️ Back", callback_data=f"enc:back:{job_id}")])
     return InlineKeyboardMarkup(rows)
 

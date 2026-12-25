@@ -8,8 +8,9 @@ from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from database import db
-from handlers.state import set_awaiting_input
+from handlers.state import prompt_reply_markup, set_awaiting_input
 from keyboards.admin import admin_limits_keyboard
+from utils.formatting import safe_edit_text
 from utils.permissions import has_admin_permission
 
 
@@ -133,7 +134,7 @@ def _free_options_keyboard(s: dict) -> InlineKeyboardMarkup:
 def register_admin_limits(app: Client) -> None:
     @app.on_message(filters.command("limits"))
     async def cmd_limits(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "manage_limits"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "manage_limits"):
             await message.reply_text("⛔ Permission denied.")
             return
         s = await db.get_admin_settings()
@@ -146,7 +147,7 @@ def register_admin_limits(app: Client) -> None:
             return
         s = await db.get_admin_settings()
         await query.answer()
-        await query.message.edit_text(format_limits_text(s), reply_markup=admin_limits_keyboard(s))
+        await safe_edit_text(query.message, format_limits_text(s), reply_markup=admin_limits_keyboard(s))
 
     @app.on_callback_query(filters.regex(r"^adm:lim:"))
     async def cb_limits_action(client: Client, query: CallbackQuery) -> None:
@@ -166,13 +167,15 @@ def register_admin_limits(app: Client) -> None:
             )
             await query.answer()
             await query.message.reply_text(
-                f"✏️ Send new integer value for <code>{field}</code> (0 = unlimited where applicable, /cancel_input to abort):"
+                f"✏️ Send new integer value for <code>{field}</code> (0 = unlimited where applicable, /cancel_input to abort):",
+                reply_markup=prompt_reply_markup(query.message),
             )
             return
 
         if action == "freefuncs":
             await query.answer()
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 "🎛️ <b>FREE (NORMAL) USER FUNCTION LIMITS</b>\n\n"
                 "Toggle which features normal (non-premium) users are permitted to use:",
                 reply_markup=_free_functions_keyboard(s),
@@ -188,7 +191,8 @@ def register_admin_limits(app: Client) -> None:
             new_val = not bool(s.get(key, default_val))
             s = await db.update_admin_settings({key: new_val})
             await query.answer("Updated ✓")
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 "🎛️ <b>FREE (NORMAL) USER FUNCTION LIMITS</b>\n\n"
                 "Toggle which features normal (non-premium) users are permitted to use:",
                 reply_markup=_free_functions_keyboard(s),
@@ -197,7 +201,8 @@ def register_admin_limits(app: Client) -> None:
 
         if action == "freeopts":
             await query.answer()
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 "🎬 <b>FREE TIER ALLOWED OPTIONS</b>",
                 reply_markup=_free_options_keyboard(s),
             )
@@ -229,7 +234,8 @@ def register_admin_limits(app: Client) -> None:
             s = await db.update_admin_settings({"free_allowed_resolutions": cur})
 
         await query.answer("Updated ✓")
-        await query.message.edit_text(
+        await safe_edit_text(
+            query.message,
             "🎬 <b>FREE TIER ALLOWED OPTIONS</b>",
             reply_markup=_free_options_keyboard(s),
         )

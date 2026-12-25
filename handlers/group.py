@@ -10,9 +10,9 @@ from pyrogram.enums import ChatType
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from database import db
-from handlers.state import set_awaiting_input
+from handlers.state import prompt_reply_markup, set_awaiting_input
 from keyboards.groups import group_settings_keyboard, unauthorize_confirm_keyboard
-from utils.formatting import escape_html, format_datetime
+from utils.formatting import escape_html, format_datetime, safe_edit_reply_markup, safe_edit_text
 from utils.permissions import (
     check_user_not_banned,
     has_admin_permission,
@@ -104,11 +104,12 @@ def register_group_handlers(app: Client) -> None:
             return
         if action == "cancel":
             await query.answer("Cancelled.")
-            await query.message.edit_text("❎ Group unauthorization cancelled.")
+            await safe_edit_text(query.message, "❎ Group unauthorization cancelled.")
             return
         await db.unauthorize_group(group_id)
         await query.answer("Group unauthorized.")
-        await query.message.edit_text(
+        await safe_edit_text(
+            query.message,
             f"🔴 <b>Group Unauthorized</b>\n\nGroup <code>{group_id}</code> can no longer run protected encoding commands."
         )
 
@@ -258,7 +259,8 @@ def register_group_handlers(app: Client) -> None:
                 )
             rows.append([InlineKeyboardButton("⬅️ Back", callback_data=f"gset:back:{group_id}")])
             await query.answer()
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 "🎛️ <b>ALLOWED GROUP COMMANDS</b>",
                 reply_markup=InlineKeyboardMarkup(rows),
             )
@@ -282,7 +284,7 @@ def register_group_handlers(app: Client) -> None:
             ]
             rows.append([InlineKeyboardButton("⬅️ Back", callback_data=f"gset:back:{group_id}")])
             await query.answer("Updated ✓")
-            await query.message.edit_reply_markup(InlineKeyboardMarkup(rows))
+            await safe_edit_reply_markup(query.message, InlineKeyboardMarkup(rows))
             return
         elif action == "ask":
             field = parts[3]
@@ -293,7 +295,8 @@ def register_group_handlers(app: Client) -> None:
             )
             await query.answer()
             await query.message.reply_text(
-                f"✏️ Send new integer value for <b>{field}</b> (0 = use global limit, /cancel_input to abort):"
+                f"✏️ Send new integer value for <b>{field}</b> (0 = use global limit, /cancel_input to abort):",
+                reply_markup=prompt_reply_markup(query.message),
             )
             return
         elif action == "back":

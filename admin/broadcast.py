@@ -13,8 +13,9 @@ from pyrogram.errors import FloodWait, InputUserDeactivated, PeerIdInvalid, User
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from database import db
-from handlers.state import set_awaiting_input
+from handlers.state import prompt_reply_markup, set_awaiting_input
 from keyboards.admin import admin_broadcast_keyboard
+from utils.formatting import safe_edit_text
 from utils.permissions import has_admin_permission
 
 
@@ -51,7 +52,8 @@ async def execute_broadcast(
     stop_kb = InlineKeyboardMarkup(
         [[InlineKeyboardButton("🛑 Stop Broadcast", callback_data=f"adm:bc:stop:{bc_id}")]]
     )
-    await status_msg.edit_text(
+    await safe_edit_text(
+        status_msg,
         f"📣 Broadcasting to <b>{total}</b> target(s) ({target})...",
         reply_markup=stop_kb,
     )
@@ -89,7 +91,8 @@ async def execute_broadcast(
 
     stopped_note = " (Stopped early)" if ACTIVE_BROADCAST_STOP.get(bc_id) else ""
     ACTIVE_BROADCAST_STOP.pop(bc_id, None)
-    await status_msg.edit_text(
+    await safe_edit_text(
+        status_msg,
         f"📣 <b>BROADCAST FINISHED{stopped_note}</b>\n\n"
         f"🎯 <b>Target:</b> {target}\n"
         f"👥 <b>Total:</b> {total}\n"
@@ -101,7 +104,7 @@ async def execute_broadcast(
 def register_admin_broadcast(app: Client) -> None:
     @app.on_message(filters.command("broadcast"))
     async def cmd_broadcast(client: Client, message: Message) -> None:
-        if not await has_admin_permission(message.from_user.id, "broadcast"):
+        if not message.from_user or not await has_admin_permission(message.from_user.id, "broadcast"):
             await message.reply_text("⛔ Permission denied.")
             return
         await message.reply_text(
@@ -115,7 +118,8 @@ def register_admin_broadcast(app: Client) -> None:
             await query.answer("⛔ Permission denied.", show_alert=True)
             return
         await query.answer()
-        await query.message.edit_text(
+        await safe_edit_text(
+            query.message,
             "📣 <b>BROADCAST SYSTEM</b>\n\nChoose target audience:",
             reply_markup=admin_broadcast_keyboard(),
         )
@@ -133,7 +137,8 @@ def register_admin_broadcast(app: Client) -> None:
         )
         await query.answer()
         await query.message.reply_text(
-            f"📣 Send the text or media message you want to broadcast to <b>{target}</b>: (or /cancel_input)"
+            f"📣 Send the text or media message you want to broadcast to <b>{target}</b>: (or /cancel_input)",
+            reply_markup=prompt_reply_markup(query.message),
         )
 
     @app.on_callback_query(filters.regex(r"^adm:bc:stop:([a-zA-Z0-9]+)$"))

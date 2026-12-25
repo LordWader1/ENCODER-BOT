@@ -249,10 +249,11 @@ async def test_queue_enforces_size_duplicate_and_interrupted_recovery(fake_db):
     assert ok2 is False
     assert "already queued" in msg2
 
-    # Startup marks interrupted jobs
+    # Startup marks interrupted jobs (ok1 and ok_second)
     interrupted = await fake_db.mark_interrupted_jobs_on_startup()
-    assert interrupted == 1
+    assert interrupted == 2
     assert (await fake_db.get_job("ok1"))["status"] == "interrupted"
+    assert (await fake_db.get_job("ok_second"))["status"] == "interrupted"
 
 
 @pytest.mark.asyncio

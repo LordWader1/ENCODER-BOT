@@ -16,21 +16,29 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 
 from database import db
 from handlers.download import extract_media_descriptor
-from handlers.state import clear_awaiting_input, set_awaiting_input
-from services.ffmpeg import default_encoding_settings
+from handlers.state import clamp_settings_to_limits, clear_awaiting_input, set_awaiting_input
+from services.ffmpeg import (
+    AV1_CODECS,
+    DEFAULT_AV1_CRF,
+    DEFAULT_AV1_PRESET,
+    default_encoding_settings,
+    normalize_video_codec,
+)
 from services.group_auth import check_group_access
 from services.queue import generate_job_id, queue_manager
 from services.quota import get_remaining_daily_quota
 from services.subscription import enforce_force_subscription
-from utils.formatting import escape_html, format_bytes
+from utils.formatting import escape_html, format_bytes, safe_edit_text
+from utils.limits import get_effective_limits
 from utils.permissions import check_pm_access, check_user_not_banned, verify_callback_owner
 from utils.validators import validate_url_ssrf
 
 
 MERGE_DRAFTS: Dict[str, Dict[str, Any]] = {}
+_MAX_MERGE_DRAFTS = 200
 
 
-def evict_expired_merge_drafts(max_age_seconds: int = 2700) -> int:
+def evict_expired_merge_drafts(max_age_seconds: int = 1200) -> int:
     now = time.monotonic()
     expired = [
         mid
@@ -264,6 +272,10 @@ def register_merge_handlers(app: Client) -> None:
             "created_at_mono": time.monotonic(),
             "items": [],
         }
+        if len(MERGE_DRAFTS) >= _MAX_MERGE_DRAFTS:
+            evict_expired_merge_drafts(max_age_seconds=1200)
+            while len(MERGE_DRAFTS) >= _MAX_MERGE_DRAFTS:
+                MERGE_DRAFTS.pop(next(iter(MERGE_DRAFTS)), None)
         MERGE_DRAFTS[merge_id] = draft
 
         extra_tokens = message.text.split()[1:] if message.text else []
@@ -342,7 +354,7 @@ def register_merge_handlers(app: Client) -> None:
             MERGE_DRAFTS.pop(merge_id, None)
             await clear_awaiting_input(draft["user_id"], draft["chat_id"])
             await query.answer("Merge cancelled.")
-            await query.message.edit_text(f"🚫 Merge session <code>{merge_id}</code> cancelled.")
+            await safe_edit_text(query.message, f"🚫 Merge session <code>{merge_id}</code> cancelled.")
             return
         elif action == "go":
             if len(items) < 2:
@@ -356,12 +368,21 @@ def register_merge_handlers(app: Client) -> None:
             await query.answer("Queuing merge job...")
 
             user_doc = await db.get_user(draft["user_id"])
-            enc_settings = default_encoding_settings((user_doc or {}).get("user_settings"))
+            group_doc = draft.get("group_doc")
+            limits = await get_effective_limits(draft["user_id"], group_doc=group_doc)
+            enc_settings = clamp_settings_to_limits(
+                default_encoding_settings((user_doc or {}).get("user_settings")),
+                limits,
+            )
             enc_settings["merge_mode"] = draft["merge_mode"]
             enc_settings["output_format"] = draft["output_format"]
             enc_settings["video_codec"] = draft["video_codec"]
+            if normalize_video_codec(draft["video_codec"]) in AV1_CODECS:
+                if int(enc_settings.get("crf", 23)) <= 30:
+                    enc_settings["crf"] = DEFAULT_AV1_CRF
+                if normalize_video_codec(draft["video_codec"]) == "libsvtav1" and str(enc_settings.get("preset", "medium")) == "medium":
+                    enc_settings["preset"] = DEFAULT_AV1_PRESET
 
-            group_doc = draft.get("group_doc")
             delivery_mode = "chat"
             if group_doc:
                 dm = group_doc.get("group_settings", {}).get("delivery_mode", "ask")
@@ -413,10 +434,11 @@ def register_merge_handlers(app: Client) -> None:
             )
             if not ok:
                 await db.update_job(jid, {"status": "failed", "error_message": res_msg})
-                await query.message.edit_text(f"❌ Merge rejected: {res_msg}")
+                await safe_edit_text(query.message, f"❌ Merge rejected: {res_msg}")
                 return
 
-            await query.message.edit_text(
+            await safe_edit_text(
+                query.message,
                 f"🔗 <b>MERGE JOB QUEUED</b>\n\n"
                 f"🆔 <b>Job ID:</b> <code>{jid}</code>\n"
                 f"🎞️ <b>Clips:</b> {len(items)} | <b>Position:</b> #{pos}",
